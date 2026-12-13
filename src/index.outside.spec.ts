@@ -171,4 +171,62 @@ describe("a run call", () => {
     expect(text).not.toContain("(problem missing");
     expect(text).toContain("one.nu");
   }, 30_000);
+
+  it("runs `echo`, which Nushell keeps as another name for `print`", async () => {
+    // The old habit refused `echo` as a bash word. `help echo` documents it,
+    // and a real nu answers `string` for `echo hi | describe`.
+    const result = await run("echo hi");
+
+    expect(answerOf(result)).toBe("hi");
+    expect(textOf(result)).not.toContain("(problem bashism");
+  }, 30_000);
+
+  it("answers a bash habit under check, and records the row as waiting", async () => {
+    // A check runs nothing, so the refusal is the whole answer: the same one a
+    // run gives, with the line to copy.
+    const result = await run("pnpm test && pnpm lint", { mode: "check" });
+
+    expect(result.isError).toBe(true);
+    expect(answerOf(result)).toContain("(problem bashism");
+    expect(answerOf(result)).toContain('(line "pnpm test ; pnpm lint")');
+
+    const rows = (await readFile(join(sessionDir, "nu-journal.nuon"), "utf-8"))
+      .split("\n")
+      .filter(Boolean)
+      .map(
+        (line) =>
+          JSON.parse(line) as {
+            mode?: string;
+            state?: string;
+            waits?: string;
+          },
+      );
+
+    expect(rows.at(-1)).toMatchObject({
+      mode: "check",
+      state: "waits",
+      waits: "bashism",
+    });
+  }, 30_000);
+
+  it("reads exit 1 with no output two ways", async () => {
+    // A real search over a real file that holds no match: exit 1, no output.
+    await writeFile(join(sessionDir, "notes.txt"), "a\nb\n");
+
+    const answer = answerOf(await run("^grep zzz notes.txt"));
+
+    expect(answer).toContain("(problem exit");
+    expect(answer).toContain("(code 1)");
+    expect(answer).toContain("matched nothing");
+    expect(answer).toContain("failed");
+  }, 30_000);
+
+  it("names `lines` when the answer holds bytes", async () => {
+    // `first` over a program's stream gives bytes, and the marker alone leaves
+    // the model holding a hexdump instead of rows.
+    const answer = answerOf(await run("^printf 'a\\nb\\n' | first 2"));
+
+    expect(answer).toContain("bytes");
+    expect(answer).toContain("`lines`");
+  }, 30_000);
 });

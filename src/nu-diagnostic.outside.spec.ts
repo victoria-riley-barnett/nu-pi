@@ -74,4 +74,29 @@ describe("a refused call, as nu prints it", () => {
     expect(kept).toContain("kept-stdout");
     expect(kept).not.toContain("Error: ");
   }, 60_000);
+
+  it("keeps the words nu printed after the headline of a parse mismatch", async () => {
+    // nu rejects `sleep 6` at the parser: its label names the missing unit.
+    const run = await runNu("sleep 6");
+    const diagnostic = diagnosticOf(run.stderr);
+
+    expect(run.code).not.toBe(0);
+    expect(run.stderr).toContain("expected duration with valid units");
+    expect(diagnostic?.wanted ?? "").toMatch(/duration/i);
+  }, 60_000);
+
+  it("answers the error, not the deprecation warning nu printed first", async () => {
+    const run = await runNu('let x = "abc"; $x | str upcase 1');
+    const error = diagnosticOf(run.stderr);
+    const found: Array<NuDiagnostic> = diagnosticsOf(run.stderr);
+
+    expect(run.code).not.toBe(0);
+    // nu really prints the warning above the error: the order is not ours.
+    expect(run.stderr).toContain("deprecated");
+    expect(run.stderr).toContain("incompatible_path_access");
+    expect(error?.thing).toContain("cell path");
+    // An error outranks a warning, wherever nu printed it.
+    expect(found[0]?.thing).toContain("cell path");
+    expect((error?.wanted ?? "").length).toBeGreaterThan(0);
+  }, 60_000);
 });

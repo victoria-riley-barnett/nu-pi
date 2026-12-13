@@ -2,39 +2,98 @@
  * Outside fact: the answer comes from outside this repo — a real nu, the disk,
  * or a process. A test whose answer this repo's source states is not kept.
  */
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+import type {
+  ExtensionAPI,
+  ExtensionToolContext,
+} from "@earendil-works/pi-coding-agent";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { checkLine } from "./check";
 import { configFor } from "./config";
-import { repairOf } from "./index";
+import nuBashExtension, { repairOf } from "./index";
+
+type RegisteredTool = Parameters<ExtensionAPI["registerTool"]>[0];
 
 /**
  * A habit answers with a line to copy, so that line has to be one nu reads. Each
  * repair goes through the same checker a `check` call uses, because a fix that
  * does not parse teaches a wrong line, which costs more than no hint.
  *
- * This is the lane the `out+err>` habit missed: its own spec asserted the string
- * and nothing ever parsed it, so a line nu refuses shipped as the answer.
+ * `runs` marks a line whose repair a real nu can run here. A `pnpm` line runs
+ * this repo's own suite, so those two only parse. `silent` marks a line whose
+ * bash form discards the error, so its repair answers nothing at all.
  */
-const HABITS = [
-  "pnpm test 2>&1",
-  "pnpm test 2>&1 | tail -5",
-  "ls 1> out.txt",
-  "ls 2> err.txt",
-  "pnpm test && pnpm lint",
-  "print $(ls)",
-  "ls; echo $?",
-  "cd /tmp; echo hi",
-  "mkdir -p a/b",
-  "export FOO=bar",
-  'let x = "abc"; print ($x | str slice 1..2)',
-  'let y = "abc"; print ($y | str truncate 5)',
-  "foreach x in [1] { print $x }",
-  "ls | sort name",
+const HABITS: ReadonlyArray<{
+  line: string;
+  runs?: boolean;
+  silent?: boolean;
+}> = [
+  { line: "pnpm test 2>&1" },
+  { line: "pnpm test 2>&1 | tail -5" },
+  { line: "ls 2>&1 | length", runs: true },
+  { line: "ls src 2>&1 | length", runs: true },
+  { line: "^printf hi 2>&1 | length", runs: true },
+  { line: "1 + 1 1> out.txt", runs: true },
+  { line: "ls 2> err.txt", runs: true },
+  { line: "ls /nope 2>/dev/null", runs: true, silent: true },
+  { line: "ls x 2>$null", runs: true, silent: true },
+  { line: "^printf hi 2>/dev/null", runs: true },
+  { line: "^printf hi 2>$null", runs: true },
+  { line: "pnpm test && pnpm lint" },
+  { line: "print $(ls)", runs: true },
+  { line: "ls; echo $?", runs: true },
+  { line: "mkdir -p a/b", runs: true },
+  { line: "export FOO=bar", runs: true },
+  { line: 'let x = "abc"; print ($x | str slice 1..2)', runs: true },
+  { line: 'let y = "abc"; print ($y | str truncate 5)', runs: true },
+  { line: "foreach x in [1] { print $x }", runs: true },
+  { line: "ls | sort name", runs: true },
+  { line: "$x = 1", runs: true },
+  { line: "let x = {b: 1}; $x?.b", runs: true },
+  { line: '"abc" =~ -i "B"', runs: true },
+  { line: "sleep 0", runs: true },
 ];
+
+/** The answer's text, out of the tool result. */
+function textOf(result: Awaited<ReturnType<RegisteredTool["execute"]>>) {
+  return result.content
+    .map((part) => (part.type === "text" ? part.text : ""))
+    .join("\n");
+}
+
+/** The real `nu` through the tool, so a run reads as a session reads it. */
+function toolFor(dir: string) {
+  const tools = new Map<string, RegisteredTool>();
+  const api = {
+    events: { emit: vi.fn() },
+    registerCommand: vi.fn(),
+    registerTool: (entry: RegisteredTool) => {
+      tools.set(entry.name, entry);
+    },
+    registerShortcut: vi.fn(),
+    on: vi.fn(),
+  } as unknown as ExtensionAPI;
+
+  nuBashExtension(api);
+
+  const run = (command: string) =>
+    (tools.get("nu") as RegisteredTool).execute(
+      "spec",
+      { command } as Parameters<RegisteredTool["execute"]>[1],
+      undefined,
+      undefined,
+      {
+        cwd: dir,
+        sessionManager: { getSessionDir: () => dir },
+      } as unknown as ExtensionToolContext,
+    );
+
+  return { run };
+}
 
 describe("a repair is a line nu reads", () => {
   let dir = "";
@@ -48,8 +107,8 @@ describe("a repair is a line nu reads", () => {
   });
 
   for (const [index, habit] of HABITS.entries()) {
-    it(`parses: ${habit}`, async () => {
-      const repair = repairOf(habit);
+    it(`parses: ${habit.line}`, async () => {
+      const repair = repairOf(habit.line);
 
       expect(repair).not.toBeNull();
 
@@ -67,6 +126,53 @@ describe("a repair is a line nu reads", () => {
         line: repair?.line,
         errors: errors.map((entry) => `${entry.line}: ${entry.message}`),
       }).toEqual({ line: repair?.line, errors: [] });
+    }, 60_000);
+  }
+});
+
+/**
+ * The parse above is nu's own parser, and a parser accepts lines nu still
+ * refuses to run: `2>&1` on an internal command parses nowhere, but an
+ * `out+err>` on one parses and fails at run time. So each repaired line runs
+ * too, and the answer says no `(problem …` in nu's or this tool's words.
+ */
+describe("a repaired line runs", () => {
+  let dir = "";
+  let tool: ReturnType<typeof toolFor>;
+
+  beforeAll(async () => {
+    dir = await mkdtemp(join(tmpdir(), "nu-repair-run-"));
+    await mkdir(join(dir, "src"), { recursive: true });
+    await writeFile(join(dir, "src", "one.nu"), "let a = 1\n");
+    tool = toolFor(dir);
+  });
+
+  afterAll(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  for (const habit of HABITS.filter((entry) => entry.runs)) {
+    it(`runs: ${habit.line}`, async () => {
+      const repair = repairOf(habit.line);
+
+      expect(repair).not.toBeNull();
+
+      const answer = textOf(await tool.run(repair?.line ?? ""));
+
+      expect({
+        line: repair?.line,
+        nu: answer.includes("(problem nu"),
+        bashism: answer.includes("(problem bashism"),
+        // A repaired line is a line a session copies, so no problem at all:
+        // an unbound name in the fix (`(x | get b?)`) is a problem too.
+        any: answer.includes("(problem "),
+      }).toEqual({ line: repair?.line, nu: false, bashism: false, any: false });
+
+      // `2>/dev/null` means the error never reaches the answer, so neither does
+      // a problem: an exit code the shell swallowed is still a problem.
+      if (habit.silent) {
+        expect(answer).not.toContain("(problem ");
+      }
     }, 60_000);
   }
 });

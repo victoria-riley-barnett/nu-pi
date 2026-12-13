@@ -124,7 +124,11 @@ describe("nushell tool calls", () => {
   it("reads bytes that `to nuon` wrote as hex back as text", async () => {
     const result = await run("^printf 'ab\\ncd' | first 2 | to nuon");
 
-    expect(answerOf(result)).toBe("ab\n[2 bytes of hex, read as text]");
+    // The value, then the read that gives its rows back: the marker alone
+    // leaves the model holding a hexdump.
+    expect(answerOf(result)).toBe(
+      "ab\n[2 bytes of hex, read as text]\n`lines` reads those bytes as rows.",
+    );
   }, 30_000);
 
   it("answers a card that is not there with a value", async () => {

@@ -192,20 +192,213 @@ function rewrite(command: string, change: (code: string) => string) {
   return out + change(command.slice(from));
 }
 
+/**
+ * The line's statements, each with the character that ended it. A separator is
+ * a `;`, a pipe, a newline or the boundary of a block, and never a character
+ * inside a quoted span, because `unquoted` blanks those.
+ */
+function statementsOf(command: string) {
+  const code = unquoted(command);
+  const found: Array<{ text: string; next: string }> = [];
+  let from = 0;
+
+  for (let at = 0; at <= code.length; at += 1) {
+    const mark = code.charAt(at);
+
+    if (at < code.length && !";|\n{}".includes(mark)) {
+      continue;
+    }
+
+    found.push({ text: command.slice(from, at), next: mark });
+    from = at + 1;
+  }
+
+  return found;
+}
+
+/** `change` over each statement of the line, its separators left in place. */
+function perStatement(
+  command: string,
+  change: (statement: string, next: string) => string,
+) {
+  return statementsOf(command)
+    .map(
+      (statement) =>
+        `${change(statement.text, statement.next)}${statement.next}`,
+    )
+    .join("");
+}
+
+/** The statement's first word, with its quoted spans left as data. */
+function firstWord(statement: string) {
+  return unquoted(statement).trim().split(/\s+/)[0] ?? "";
+}
+
+/** A program takes a redirect; an internal command refuses one. `^` names it. */
+function runsProgram(statement: string) {
+  return firstWord(statement).startsWith("^");
+}
+
+/** The statement with the span at [from, to) cut, and its spaces tidied. */
+function cutSpan(statement: string, from: number, to: number) {
+  return `${statement.slice(0, from)}${statement.slice(to)}`.trim();
+}
+
+/** The statement with the span `found` swapped for `text`. */
+function swapSpan(statement: string, found: RegExpMatchArray, text: string) {
+  const at = found.index ?? 0;
+
+  return `${statement.slice(0, at)}${found[1] ?? ""}${text}${statement.slice(at + found[0].length)}`;
+}
+
+/** The span of `pattern` in the statement's code, or null. */
+function spanIn(statement: string, pattern: RegExp) {
+  return unquoted(statement).match(pattern);
+}
+
+/** The span's place in the statement, which `unquoted` keeps aligned. */
+function spanEnd(found: RegExpMatchArray) {
+  return (found.index ?? 0) + found[0].length;
+}
+
+/**
+ * Where `=~ -i` sits, and where the pattern's open quote sits after it. The
+ * quoted pattern is a blank span in the line's code, so the quote is read from
+ * the line itself, and only spaces may sit between the flag and the quote.
+ */
+function flagInPattern(command: string) {
+  const found = unquoted(command).match(/=~\s+-i/);
+
+  if (!found) {
+    return null;
+  }
+
+  const from = spanEnd(found);
+  const quotes = ['"', "'"]
+    .map((quote) => command.indexOf(quote, from))
+    .filter((at) => at !== -1);
+
+  if (quotes.length === 0) {
+    return null;
+  }
+
+  const quoteAt = Math.min(...quotes);
+
+  return /^\s*$/.test(command.slice(from, quoteAt))
+    ? { flagAt: found.index ?? 0, quoteAt }
+    : null;
+}
+
+/** A stream dropped, a stream written to a file, and both merged. */
+const DISCARD = /(^|\s)2>\s*(?:\/dev\/null|\$null)\b/;
+const ERR_FILE = /(^|\s)2>(?!\s*(?:\/dev\/null|\$null)\b)(?!&)\s*/;
+const OUT_FILE = /(^|\s)1>\s*/;
+const MERGE = /(^|\s)\d*>&\d+/;
+const MERGE_AT_END = /(^|\s)\d*>&\d+\s*$/;
+
 const HABITS: ReadonlyArray<Habit> = [
   {
-    hint: "`2>` names a file in Nushell. Write stderr with `err>`, stdout with `out>`, and pipe both streams with `out+err>|`.",
-    holds: (command) => /(^|[\s|;])\d+>/.test(unquoted(command)),
+    hint: "A program pipes both streams with `out+err>|`, and the pipe follows with no space. Write `^cmd out+err>| length`.",
+    holds: (command) =>
+      statementsOf(command).some(
+        (statement) =>
+          statement.next === "|" &&
+          MERGE_AT_END.test(unquoted(statement.text)) &&
+          runsProgram(statement.text),
+      ),
+    fix: (command) =>
+      perStatement(command, (statement, next) => {
+        const found = next === "|" ? spanIn(statement, MERGE) : null;
+
+        return found && runsProgram(statement)
+          ? swapSpan(statement, found, "out+err>").trimEnd()
+          : statement;
+      }),
+  },
+  {
+    hint: "An internal command refuses `2>&1`, which Nushell writes as `out+err>` and allows for a program only. Drop it and keep the pipe: `ls src | length`.",
+    holds: (command) =>
+      statementsOf(command).some(
+        (statement) =>
+          statement.next === "|" &&
+          MERGE_AT_END.test(unquoted(statement.text)) &&
+          !runsProgram(statement.text),
+      ),
+    fix: (command) =>
+      perStatement(command, (statement, next) => {
+        const found = next === "|" ? spanIn(statement, MERGE) : null;
+
+        return found && !runsProgram(statement)
+          ? `${cutSpan(statement, found.index ?? 0, spanEnd(found))} `
+          : statement;
+      }),
+  },
+  {
+    hint: "The answer holds both streams already, so a bare `2>&1` adds nothing: drop it.",
+    holds: (command) =>
+      statementsOf(command).some(
+        (statement) =>
+          statement.next !== "|" && MERGE.test(unquoted(statement.text)),
+      ),
+    fix: (command) =>
+      perStatement(command, (statement, next) => {
+        const found = next === "|" ? null : spanIn(statement, MERGE);
+
+        return found
+          ? cutSpan(statement, found.index ?? 0, spanEnd(found))
+          : statement;
+      }),
+  },
+  {
+    hint: "Bash's `2>` sends stderr to a file. An internal command refuses that word (`print` takes it as an argument) and `$null` is no value. `err>` keeps the failing exit code, so `do -i { ... }` drops the error and exits 0.",
+    holds: (command) =>
+      statementsOf(command).some(
+        (statement) =>
+          DISCARD.test(unquoted(statement.text)) &&
+          !runsProgram(statement.text),
+      ),
+    fix: (command) =>
+      perStatement(command, (statement) => {
+        const found = spanIn(statement, DISCARD);
+
+        if (!found || runsProgram(statement)) {
+          return statement;
+        }
+
+        return `do -i { ${cutSpan(statement, found.index ?? 0, spanEnd(found))} }`;
+      }),
+  },
+  {
+    hint: "Bash's `2>` sends stderr to a file; a program writes it with `err>`, as in `^cmd err> /dev/null`. `$null` is no value, and `/dev/null` is the file.",
+    holds: (command) =>
+      statementsOf(command).some(
+        (statement) =>
+          DISCARD.test(unquoted(statement.text)) && runsProgram(statement.text),
+      ),
+    fix: (command) =>
+      perStatement(command, (statement) => {
+        const found = spanIn(statement, DISCARD);
+
+        return found && runsProgram(statement)
+          ? swapSpan(statement, found, "err> /dev/null")
+          : statement;
+      }),
+  },
+  {
+    hint: "`1>` names a file for stdout in Nushell; the word is `out>`, as in `1 + 1 out> out.txt`.",
+    holds: (command) => OUT_FILE.test(unquoted(command)),
+    fix: (command) =>
+      rewrite(command, (code) => code.replace(/(^|\s)1>\s*/g, "$1out> ")),
+  },
+  {
+    hint: "`2>` names a file for stderr in Nushell; the word is `err>`, as in `^cmd err> err.txt`.",
+    holds: (command) => ERR_FILE.test(unquoted(command)),
     fix: (command) =>
       rewrite(command, (code) =>
-        code
-          // A pipe follows: the pipe form keeps the streams, with no space.
-          .replace(/(\s*)\d*>&\d+\s*(?=\|)/g, "$1out+err>")
-          // Elsewhere the tool already merges both streams, so it is dropped.
-          .replace(/\s*\d*>&\d+/g, "")
-          // `1>` is stdout and `2>` is stderr, so each keeps its own word.
-          .replace(/(^|[\s|;])2>\s*/g, "$1err> ")
-          .replace(/(^|[\s|;])1>\s*/g, "$1out> "),
+        code.replace(
+          /(^|\s)2>(?!\s*(?:\/dev\/null|\$null)\b)(?!&)\s*/g,
+          "$1err> ",
+        ),
       ),
   },
   {
@@ -225,12 +418,6 @@ const HABITS: ReadonlyArray<Habit> = [
       rewrite(command, (code) =>
         code.replace(/(?<![_\w])\$\?/g, "$env.LAST_EXIT_CODE"),
       ),
-  },
-  {
-    hint: "Nushell has no `echo`. Use `print`.",
-    holds: (command) => /(^|[;|]\s*)echo\b/.test(unquoted(command)),
-    fix: (command) =>
-      rewrite(command, (code) => code.replace(/(^|[;|]\s*)echo\b/g, "$1print")),
   },
   {
     hint: "Nushell's `mkdir` makes each parent already, so it takes no `-p`.",
@@ -295,6 +482,57 @@ const HABITS: ReadonlyArray<Habit> = [
         code.replace(
           /(^|[\s;|])sort\s+(?=[^\s|;-]+[ \t]*(?:$|\n|[|;]))/g,
           "$1sort-by ",
+        ),
+      ),
+  },
+  {
+    hint: "Nushell declares a variable with `let`, not with a bare `$x =`: write `let x = 1`. `$env.X =` stays as it is.",
+    holds: (command) =>
+      /(^|[\s;|])\$[A-Za-z_]\w*\s*=(?!=|~)/.test(unquoted(command)),
+    fix: (command) =>
+      rewrite(command, (code) =>
+        code.replace(/(^|[\s;|])\$([A-Za-z_]\w*)\s*=(?!=|~)/g, "$1let $2 ="),
+      ),
+  },
+  {
+    hint: "Nushell reads `$x?.b` as `($x | get b?)`; `get` has no `-i` flag in 0.117.",
+    holds: (command) =>
+      /\$[A-Za-z_]\w*\?\.[A-Za-z_]\w*(?!\.)/.test(unquoted(command)),
+    fix: (command) =>
+      rewrite(command, (code) =>
+        code.replace(
+          /\$([A-Za-z_]\w*)\?\.([A-Za-z_]\w*)(?!\.)/g,
+          "($$$1 | get $2?)",
+        ),
+      ),
+  },
+  {
+    hint: 'Nushell has no `-i` on `=~`; the flag goes in the pattern as `(?i)`: `=~ "(?i)x"`.',
+    holds: (command) => flagInPattern(command) !== null,
+    fix: (command) => {
+      const found = flagInPattern(command);
+
+      if (found === null) {
+        return command;
+      }
+
+      // The flag leaves the line, and enters the pattern it stands in front of.
+      const tail = command.slice(found.quoteAt);
+
+      return `${command.slice(0, found.flagAt)}=~ ${tail.charAt(0)}(?i)${tail.slice(1)}`;
+    },
+  },
+  {
+    hint: "A duration needs a unit: `sleep 6sec`, not `sleep 6`.",
+    holds: (command) =>
+      /(^|[\s;|])sleep\s+\d+(?![\w.])(?=\s*(?:$|[;|)\]}]))/.test(
+        unquoted(command),
+      ),
+    fix: (command) =>
+      rewrite(command, (code) =>
+        code.replace(
+          /(^|[\s;|])sleep\s+(\d+)(?![\w.])(?=\s*(?:$|[;|)\]}]))/g,
+          "$1sleep $2sec",
         ),
       ),
   },
@@ -806,7 +1044,8 @@ async function nuProblem(
 /**
  * A failure with no parseable error, so only the code is left to read. When the
  * line printed nothing either, the problem names how to read that code: as a
- * value from `complete`, or not at all with `ignore`.
+ * value from `complete`, or not at all with `ignore`. An empty answer and code
+ * 1 read two ways, and the line cannot say which one it is.
  */
 export function exitProblem(code: number, output: string): Problem {
   return {
@@ -814,7 +1053,7 @@ export function exitProblem(code: number, output: string): Problem {
     code,
     wanted:
       output.trim() === ""
-        ? "`^cmd | complete` gives the exit code as a value; `ignore` drops it."
+        ? `Exit ${code} reads two ways: a search that matched nothing, or a command that failed. \`^cmd | complete\` names the code; \`ignore\` drops it.`
         : undefined,
   };
 }
@@ -908,6 +1147,42 @@ async function checkCall(
         formatProblem({ kind: "usage", message: "A check needs a line." }),
       ],
       isError: true,
+    });
+  }
+
+  // A check runs nothing, so a bash habit is the whole answer: the refusal a
+  // run gives, with the line to copy, and no parse behind it.
+  const repair = repairOf(call.text);
+
+  if (repair) {
+    record(journal, {
+      id: call.id,
+      at: Date.now(),
+      by: "agent",
+      mode: "check",
+      chat: journal.chat,
+      cwd: call.cwd,
+      text: call.text,
+      // The line ran nothing: it waits for one that nu can read.
+      state: "waits",
+      waits: "bashism",
+      // No card file backs this row, so there is nothing to link.
+      out: null,
+    });
+
+    return reply({
+      id: call.id,
+      mode: "check",
+      text: call.text,
+      body: [
+        formatProblem({
+          kind: "bashism",
+          hint: repair.hints.join(" "),
+          line: repair.line,
+        }),
+      ],
+      isError: true,
+      details: { refusal: "bashism" },
     });
   }
 
@@ -1091,6 +1366,12 @@ async function runCall(options: {
 
     if (shown) {
       body.push(shown);
+    }
+
+    // Bytes come back as text with a marker, and the marker alone leaves the
+    // model holding a hexdump; `lines` is the read that gives it rows again.
+    if (/bytes of hex, read as text|bytes were not text/.test(answer)) {
+      body.push("`lines` reads those bytes as rows.");
     }
 
     for (const notice of notices) {

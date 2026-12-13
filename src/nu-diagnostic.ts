@@ -35,14 +35,27 @@ const SUPPORTED = /only (.+?) input data is supported/i;
 const USAGE = /\(?Usage:\s*([^)]*)\)?/;
 const USE_INSTEAD = /\(?Use `([^`]+)`/;
 const SUGGEST = /Did you mean `([^`]+)`/;
+/** A label that reads as a sentence: the words nu points at the span with. */
+const SENTENCE = /^(\S+\s+\S.*)$/;
 
-/** Every block nu printed, error or warning, as the same record. */
+/**
+ * Every block nu printed, error or warning, as the same record. An error comes
+ * before every warning: nu prints a deprecation warning above the error that
+ * stopped the line, and the error is the one a reader must act on.
+ */
 export function diagnosticsOf(output: string): Array<NuDiagnostic> {
-  return blocksOf(output).flatMap((block) => {
+  const errors: Array<NuDiagnostic> = [];
+  const warnings: Array<NuDiagnostic> = [];
+
+  for (const block of blocksOf(output)) {
     const record = recordOf(block.text, block.rest);
 
-    return record ? [record] : [];
-  });
+    if (record !== null) {
+      (block.error ? errors : warnings).push(record);
+    }
+  }
+
+  return [...errors, ...warnings];
 }
 
 /**
@@ -184,12 +197,16 @@ function shortRecord(
   // three parts. The wanted words span all three: join them back first.
   const tail = labels.join(", ");
   const words = `${tail} ${help}`;
+  // The named shapes say what to write instead. Any other block still keeps
+  // the sentence nu printed after its headline: `expected duration with valid
+  // units` is the text a reader can act on, in whichever shape nu printed it.
   const wanted =
     first([tail], SUPPORTED) ??
     USE_INSTEAD.exec(words)?.[1]?.trim() ??
     SUGGEST.exec(words)?.[1]?.trim() ??
     usageOf(tail) ??
-    helpUsage(help);
+    helpUsage(help) ??
+    sentenceOf(labels, help);
 
   const type = first(labels, /^input type:\s*(.+)$/i);
 
@@ -198,6 +215,24 @@ function shortRecord(
     wanted: wanted ?? null,
     at,
   };
+}
+
+/**
+ * The last words nu printed for the span: its label when the label reads as a
+ * sentence, else the help sentence. Null when nu named nothing to do instead.
+ */
+function sentenceOf(labels: string[], help: string): string | null {
+  for (const label of labels) {
+    const found = SENTENCE.exec(label)?.[1]?.trim();
+
+    if (found !== undefined && found !== "") {
+      return found;
+    }
+  }
+
+  const words = help.trim();
+
+  return words === "" ? null : words;
 }
 
 /** The first label that holds the pattern, as its first group. */
