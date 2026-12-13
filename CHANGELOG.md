@@ -2,31 +2,36 @@
 
 ## [2.1.0] - 2026-12-13
 
-A habit names its own case, and a repair is a line `nu` runs.
+Each hint names one habit, and each repair gives a line that `nu` runs.
 
 ### Fixed
 
-- An internal command has no stderr redirect. `2>/dev/null` and `2>&1 |` answer
-  `do -i { … }`, and a `^program` keeps `err>` and `out+err>|`.
-- `2>$null` maps to `/dev/null`, because `$null` is no value.
-- The `echo` habit is gone: `nu` has `echo`, and `print` returns nothing to a
-  pipe.
-- `1>` and `2>` name their own word, so each hint is true.
-- `check` repairs a habit as `run` does, so one line gets one answer.
-- Exit 1 with no output names two readings: a search that matched nothing, and
-  a command that failed.
-- A byte answer names `lines`, the read that gives rows.
+- The tool rewrites `2>/dev/null` and `2>&1 |` to `do -i { … }` for an internal
+  command, which cannot redirect stderr. For a program, it writes `err>` and
+  `out+err>|`.
+- The tool rewrites `2>$null` to `/dev/null`. `nu` has no `$null` value.
+- The tool no longer refuses `echo`. `nu` has `echo`, and `print` returns no
+  value to a pipe.
+- The tool gives `1>` a hint that names stdout, and gives `2>` a hint that
+  names stderr.
+- `check` repairs a habit as `run` does. A check and a run give the same answer
+  for one line.
+- The tool names two cases for an exit code 1 with no output: a search that
+  found nothing, and a command that failed.
+- The tool adds one line to a byte answer. The line names `lines`, which gives
+  the rows.
 
 ### Added
 
-- Habits for `$x = 1`, `$x?.b`, `=~ -i` and a `sleep` without a unit.
-- An error outranks a deprecation warning, and `(problem nu …)` keeps the
-  sentence `nu` printed.
+- The tool refuses four more bash forms: `$x = 1`, `$x?.b`, `=~ -i`, and
+  `sleep` with no unit.
+- The tool reports the error, not the earlier deprecation warning.
+  `(problem nu …)` keeps the sentence that `nu` printed.
 
 ### Tests
 
-- One lane, and it asks the world: 89 tests, each a real `nu`, the disk, or a
-  process. The name says so: `*.outside.spec.ts`.
+- The suite holds 89 tests. Each test asks a real `nu`, the disk, or a process
+  for the answer. The file name shows the rule: `*.outside.spec.ts`.
 
 ## [2.0.4] - 2026-12-12
 
