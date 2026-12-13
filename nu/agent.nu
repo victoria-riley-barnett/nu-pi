@@ -19,9 +19,12 @@ def __hex_bytes [text: string] {
 }
 
 # `nu -c` starts a new shell, so record where `cd` left us for the next call.
+# The old name stays: a script may have been written against it.
 def __save_cwd [] {
-    if ($env.PI_NU_CWD_STATE? | default null) != null {
-        try { $env.PWD | path expand | save --force $env.PI_NU_CWD_STATE } catch { null }
+    let state = ($env.NU_PI_CWD_STATE? | default $env.PI_NU_CWD_STATE?)
+
+    if $state != null {
+        try { $env.PWD | path expand | save --force $state } catch { null }
     }
 }
 
@@ -73,7 +76,7 @@ def __show [] {
 # before the bytes come back: `recall 7 | first 20`, `recall 7 | where $it =~ x`.
 # `recall 7 --raw` gives the whole text back instead.
 def recall [id: int, --raw (-r)] {
-    let dir = ($env.PI_NU_CARDS? | default "")
+    let dir = ($env.NU_PI_CARDS? | default ($env.PI_NU_CARDS? | default ""))
 
     if $dir == "" {
         return ("(problem usage" + (char nl) + "  (say \"This shell keeps no cards.\")" + (char nl) + ")")

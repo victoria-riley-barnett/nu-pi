@@ -25,6 +25,10 @@ Adds `nu`, but leaves bash in place. To keep only Nushell, change your Pi config
 { "defaultTools": ["read", "edit", "write", "nu"] }
 ```
 
+## Your own config
+
+`NU_PI_USER_CONFIG` names a nu config to load before nu-pi's rules. An empty value turns it off. This release still reads `PI_NU_USER_CONFIG`.
+
 ## Tests
 
 Every spec asks the world a question: does `nu` accept this line, does the card land on disk, does the process stop. A test that restates this repo's source earns nothing, so the repo keeps none. The name marks the claim: `*.outside.spec.ts`.

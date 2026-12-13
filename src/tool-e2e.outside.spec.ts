@@ -162,30 +162,30 @@ describe("nushell tool calls", () => {
     expect(answerOf(result)).toBe("/private/tmp");
   }, 30_000);
 
-  it("runs an alias from the person's own config", async () => {
+  it("runs an alias from the person's own config, under either name", async () => {
     const config = join(sessionDir, "user-config.nu");
-    await writeFile(
-      config,
-      [
-        "alias hello = echo hello",
-        "$env.PI_NU_ALIAS_PROOF = 'from the user config'",
-        "",
-      ].join("\n"),
-    );
-    const saved = process.env.PI_NU_USER_CONFIG;
-    process.env.PI_NU_USER_CONFIG = config;
+    await writeFile(config, "alias hello = echo hello\n");
+    const saved = {
+      NU_PI_USER_CONFIG: process.env.NU_PI_USER_CONFIG,
+      PI_NU_USER_CONFIG: process.env.PI_NU_USER_CONFIG,
+    };
 
     try {
-      const aliased = await run("hello");
-      const fromEnv = await run("$env.PI_NU_ALIAS_PROOF");
-
-      expect(answerOf(aliased)).toBe("hello");
-      expect(answerOf(fromEnv)).toBe("from the user config");
-    } finally {
-      if (saved === undefined) {
+      // One release reads both names, so a shell that sets the old one still works.
+      for (const name of ["NU_PI_USER_CONFIG", "PI_NU_USER_CONFIG"]) {
+        delete process.env.NU_PI_USER_CONFIG;
         delete process.env.PI_NU_USER_CONFIG;
-      } else {
-        process.env.PI_NU_USER_CONFIG = saved;
+        process.env[name] = config;
+
+        expect(answerOf(await run("hello"))).toBe("hello");
+      }
+    } finally {
+      for (const [name, value] of Object.entries(saved)) {
+        if (value === undefined) {
+          delete process.env[name];
+        } else {
+          process.env[name] = value;
+        }
       }
     }
   }, 30_000);

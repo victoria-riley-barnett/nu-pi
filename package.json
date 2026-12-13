@@ -23,14 +23,12 @@
   "files": [
     "src",
     "!src/**/*.spec.ts",
-    "nu",
-    "CHANGELOG.md"
+    "nu"
   ],
   "pi": {
     "extensions": [
       "src/index.ts"
-    ],
-    "changelogPath": "CHANGELOG.md"
+    ]
   },
   "scripts": {
     "test": "vitest run",

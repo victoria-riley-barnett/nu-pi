@@ -554,10 +554,11 @@ export function repairOf(command: string): Repair | null {
 
 /**
  * A line that always ends a script, even when it printed nothing, as `cd` does.
- * A failed save must not turn a good command into an error.
+ * A failed save must not turn a good command into an error. The old name is
+ * read too, because a vendored `agent.nu` from an earlier release names it.
  */
 const SAVE_CWD =
-  "try { $env.PWD | save --force $env.PI_NU_CWD_STATE } catch { null }";
+  "try { $env.PWD | save --force ($env.NU_PI_CWD_STATE? | default $env.PI_NU_CWD_STATE?) } catch { null }";
 
 function getNuArgs(
   command: string,
@@ -721,10 +722,13 @@ async function executeNushellCommand(
     const env = { ...process.env };
 
     if (cwdStatePath) {
+      env.NU_PI_CWD_STATE = cwdStatePath;
+      // One release reads both names: a vendored `agent.nu` still asks the old one.
       env.PI_NU_CWD_STATE = cwdStatePath;
     }
 
     if (nuOptions.cards) {
+      env.NU_PI_CARDS = nuOptions.cards;
       env.PI_NU_CARDS = nuOptions.cards;
     }
 
@@ -1447,9 +1451,14 @@ async function runCall(options: {
 
 /** The operations a person's `!` line runs: the same nu, the same cards. */
 function personOperations(dir: string, config: string): BashOperations {
+  const cards = join(dir, CARD_FOLDER);
+  const cwdState = join(dir, CWD_STATE_FILE);
   const state = {
-    PI_NU_CARDS: join(dir, CARD_FOLDER),
-    PI_NU_CWD_STATE: join(dir, CWD_STATE_FILE),
+    NU_PI_CARDS: cards,
+    NU_PI_CWD_STATE: cwdState,
+    // One release reads both names: a vendored `agent.nu` still asks the old one.
+    PI_NU_CARDS: cards,
+    PI_NU_CWD_STATE: cwdState,
   };
 
   return {

@@ -20,10 +20,11 @@ let asked: { path: string | null } | undefined;
 /**
  * The config a person edits, asked of nu itself. `--config` replaces the file
  * nu would read, so this path has to be named for their aliases to survive.
- * `PI_NU_USER_CONFIG` overrides it, and an empty value turns it off.
+ * `NU_PI_USER_CONFIG` overrides it, and an empty value turns it off. One
+ * release still reads the older `PI_NU_USER_CONFIG`.
  */
 export function userConfig() {
-  const chosen = process.env.PI_NU_USER_CONFIG;
+  const chosen = process.env.NU_PI_USER_CONFIG ?? process.env.PI_NU_USER_CONFIG;
 
   if (chosen !== undefined) {
     return chosen && existsSync(chosen) ? chosen : null;
