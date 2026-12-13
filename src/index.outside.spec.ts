@@ -156,6 +156,12 @@ describe("a run call", () => {
     );
   }, 30_000);
 
+  it("runs a line whose habit sits in a comment or a string", async () => {
+    // The line is valid nu: a `&&` in prose, and one inside a string, are data.
+    expect(answerOf(await run("print hi # a && b"))).toBe("hi");
+    expect(answerOf(await run('print "a && b"'))).toBe("a && b");
+  }, 30_000);
+
   it("reads the words after a repeated mode word as the path", async () => {
     await mkdir(join(sessionDir, "src"), { recursive: true });
     await writeFile(join(sessionDir, "src", "one.nu"), "let a = 1\n");
