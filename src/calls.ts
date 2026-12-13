@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, statSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -62,6 +62,22 @@ export function readSavedCwd(statePath: string, fallback: string) {
 
 /** One temporary state dir per starting folder, so the mkdir runs once. */
 const temporary = new Map<string, string>();
+
+/**
+ * Remove the temporary state dirs this process made, for a run with no session.
+ * A session's own dir belongs to pi, so it stays. Called when the session ends.
+ */
+export function cleanupTemporaryDirs() {
+  for (const dir of temporary.values()) {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+    } catch {
+      // A dir another process still reads stays; the OS clears the rest.
+    }
+  }
+
+  temporary.clear();
+}
 
 /**
  * Where the state files live. `pi --no-session` reports no usable session

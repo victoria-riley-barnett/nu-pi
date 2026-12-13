@@ -6,8 +6,9 @@ import {
   openSync,
   readFileSync,
   readSync,
+  statSync,
 } from "node:fs";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readdir, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 import {
@@ -355,6 +356,59 @@ export function jetNames(jets: readonly Jet[]) {
 
 /** Every answer lands here as one card, so a later call can read it again. */
 export const CARD_FOLDER = "cards";
+
+/** How many cards one session folder keeps. */
+export const CARD_KEEP = 200;
+
+/** A day in milliseconds: a card newer than this stays, whatever its count. */
+const FRESH_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Drop the old cards, so the folder does not grow without end. The newest
+ * `keep` stay, and a card from the last day stays too: another pane may still
+ * hold its id. A journal row whose card went answers `(problem missing …)`.
+ */
+export async function pruneCards(
+  dir: string,
+  options: { keep?: number; now?: number } = {},
+) {
+  const keep = options.keep ?? CARD_KEEP;
+  const now = options.now ?? Date.now();
+  const folder = join(dir, CARD_FOLDER);
+  let names: Array<string> = [];
+
+  try {
+    names = await readdir(folder);
+  } catch {
+    return;
+  }
+
+  const cards = names
+    .filter((name) => /^\d+\.txt$/.test(name))
+    .map((name) => ({ name, id: Number(name.slice(0, -4)) }))
+    .sort((one, two) => two.id - one.id);
+
+  for (const [index, card] of cards.entries()) {
+    if (index < keep) {
+      continue;
+    }
+
+    const path = join(folder, card.name);
+    let fresh = false;
+
+    try {
+      fresh = now - statSync(path).mtimeMs < FRESH_MS;
+    } catch {
+      continue;
+    }
+
+    if (fresh) {
+      continue;
+    }
+
+    await rm(path, { force: true }).catch(() => null);
+  }
+}
 
 /**
  * The answer with nu's one-line warnings removed: each of those answers as a

@@ -5,16 +5,19 @@
 
 import { spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
+import { existsSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import type {
   ExtensionAPI,
+  ExtensionContext,
   ExtensionToolContext,
 } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { cleanupTemporaryDirs, getStateDir } from "./calls";
 import nuBashExtension from "./index";
 
 // The disk holds the answer; the stub only keeps a real nu from starting.
@@ -106,5 +109,22 @@ describe("the saved directory of the last call", () => {
     } finally {
       await rm(saved, { recursive: true, force: true });
     }
+  });
+});
+
+describe("a run with no session", () => {
+  it("removes its temporary state dir on the way out", () => {
+    const cwd = join(tmpdir(), `nu-no-session-${process.pid}`);
+    const ctx = {
+      cwd,
+      sessionManager: { getSessionDir: () => "" },
+    } as unknown as ExtensionContext;
+    const dir = getStateDir(ctx);
+
+    expect(existsSync(dir)).toBe(true);
+
+    cleanupTemporaryDirs();
+
+    expect(existsSync(dir)).toBe(false);
   });
 });

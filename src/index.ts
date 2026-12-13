@@ -8,6 +8,7 @@ import { Type } from "@sinclair/typebox";
 import {
   CWD_STATE_FILE,
   checkCall,
+  cleanupTemporaryDirs,
   describeCall,
   getStateDir,
   keepCall,
@@ -18,7 +19,13 @@ import {
 } from "./calls";
 import { scopeOf } from "./nu";
 import { configFor, NuProcess } from "./process";
-import { CARD_FOLDER, Cards, Journal, type ToolMode } from "./store";
+import {
+  CARD_FOLDER,
+  Cards,
+  Journal,
+  pruneCards,
+  type ToolMode,
+} from "./store";
 
 export { CARD_MAX_BYTES, capCard } from "./answer";
 
@@ -72,10 +79,20 @@ export { type Repair, repairFor, repairOf } from "./habits";
 
 export default function nuBashExtension(pi: ExtensionAPI) {
   pi.on("session_start", (_, ctx) => {
+    const dir = getStateDir(ctx);
+
+    // Old cards go, so a session folder does not grow without end.
+    void pruneCards(dir).catch(() => null);
+
     // Warm the scope, so the first refusal already names its neighbours.
     void Promise.resolve()
-      .then(() => scopeOf(ctx.cwd, configFor(getStateDir(ctx))))
+      .then(() => scopeOf(ctx.cwd, configFor(dir)))
       .catch(() => []);
+  });
+
+  // A run with no session leaves a temporary state dir; it goes on the way out.
+  pi.on("session_shutdown", () => {
+    cleanupTemporaryDirs();
   });
 
   pi.registerTool({
