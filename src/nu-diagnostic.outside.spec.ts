@@ -58,7 +58,7 @@ describe("a refused call, as nu prints it", () => {
   }, 60_000);
 
   it("keeps the stdout text of the other statements and drops the error block", async () => {
-    const missing = join(tmpdir(), `pi-nu-no-such-file-${process.pid}.txt`);
+    const missing = join(tmpdir(), `nu-pi-no-such-file-${process.pid}.txt`);
     const run = await runNu(`print "kept-stdout"; open "${missing}"`);
     const found: Array<NuDiagnostic> = diagnosticsOf(run.stderr);
     // No severity field: `diagnosticOf` is the selector for an `Error:` block.

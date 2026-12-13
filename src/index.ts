@@ -683,7 +683,7 @@ export function getStateDir(ctx: ExtensionContext) {
     return known;
   }
 
-  const path = join(tmpdir(), `pi-nu-${digest(ctx.cwd)}`);
+  const path = join(tmpdir(), `nu-pi-${digest(ctx.cwd)}`);
   mkdirSync(path, { recursive: true });
   temporary.set(ctx.cwd, path);
 
