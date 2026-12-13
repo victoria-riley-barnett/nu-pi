@@ -162,6 +162,16 @@ describe("nushell tool calls", () => {
     expect(answerOf(result)).toBe("/private/tmp");
   }, 30_000);
 
+  it("keeps the directory when a later statement fails", async () => {
+    // `cd` runs first, then `^false` ends the script. The directory is already
+    // on disk, so the next call starts there.
+    await run("cd /tmp; ^false");
+
+    const result = await run("pwd");
+
+    expect(answerOf(result)).toBe("/private/tmp");
+  }, 30_000);
+
   it("runs an alias from the person's own config, under either name", async () => {
     const config = join(sessionDir, "user-config.nu");
     await writeFile(config, "alias hello = echo hello\n");

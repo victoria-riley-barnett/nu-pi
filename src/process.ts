@@ -79,14 +79,13 @@ export class NuProcess {
    * line runs as their own shell would, and keeps nothing.
    */
   private args(command: string, saveCwd = false) {
-    const script = wrapStatements(command, "__show", saveCwd) ?? command;
+    const save = saveCwd ? SAVE_CWD : "";
+    // A wrapped statement carries its own save, so a `cd` survives a later
+    // failure. A single statement has no wrapper, so the save ends the script.
+    const wrapped = wrapStatements(command, "__show", saveCwd, save);
+    const script = wrapped ?? (save === "" ? command : `${command}\n${save}`);
 
-    return [
-      "--config",
-      this.options.config,
-      "-c",
-      saveCwd ? `${script}\n${SAVE_CWD}` : script,
-    ];
+    return ["--config", this.options.config, "-c", script];
   }
 
   /** One call's line: a nu of its own, its output streamed, its exit read. */

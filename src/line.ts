@@ -307,10 +307,16 @@ export function isDeclaration(statement: string) {
  * one statement and the display hook already renders it. Pass `force` when a
  * later statement follows the command, so the hook no longer sees its value.
  */
+/**
+ * Every statement as its own line, so each value reaches the answer. `save`
+ * follows each wrapped statement: a `cd` writes the new directory at once, so
+ * a later failure cannot lose it.
+ */
 export function wrapStatements(
   command: string,
   render = "__show",
   force = false,
+  save = "",
 ) {
   const statements = splitStatements(command);
 
@@ -319,11 +325,13 @@ export function wrapStatements(
   }
 
   return statements
-    .map((statement) =>
-      isDeclaration(statement)
+    .map((statement) => {
+      const wrapped = isDeclaration(statement)
         ? statement
-        : `(${statement}) | ${render} | print`,
-    )
+        : `(${statement}) | ${render} | print`;
+
+      return save === "" ? wrapped : `${wrapped}\n${save}`;
+    })
     .join("\n");
 }
 
