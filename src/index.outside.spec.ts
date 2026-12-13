@@ -209,7 +209,7 @@ describe("a run call", () => {
     });
   }, 30_000);
 
-  it("reads exit 1 with no output two ways", async () => {
+  it("names the code for a failed line with no output", async () => {
     // A real search over a real file that holds no match: exit 1, no output.
     await writeFile(join(sessionDir, "notes.txt"), "a\nb\n");
 
@@ -217,8 +217,8 @@ describe("a run call", () => {
 
     expect(answer).toContain("(problem exit");
     expect(answer).toContain("(code 1)");
-    expect(answer).toContain("matched nothing");
-    expect(answer).toContain("failed");
+    // The code is the whole of what nu gives, so no reading is invented.
+    expect(answer).not.toContain("wanted");
   }, 30_000);
 
   it("names `lines` when the answer holds bytes", async () => {

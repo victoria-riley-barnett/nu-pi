@@ -1046,19 +1046,14 @@ async function nuProblem(
 }
 
 /**
- * A failure with no parseable error, so only the code is left to read. When the
- * line printed nothing either, the problem names two readings for the code: a
- * search that matched nothing, or a command that failed. The line cannot say
- * which one it is, so the words name both.
+ * A failure with no parseable error. The code is all nu gives, so the problem
+ * carries the code and no reading of it: nu cannot say why the line failed,
+ * and a guess here would teach a wrong cause.
  */
-export function exitProblem(code: number, output: string): Problem {
+export function exitProblem(code: number): Problem {
   return {
     kind: "exit",
     code,
-    wanted:
-      output.trim() === ""
-        ? `Exit ${code} reads two ways: a search that matched nothing, or a command that failed. \`^cmd | complete\` names the code; \`ignore\` drops it.`
-        : undefined,
   };
 }
 
@@ -1409,7 +1404,7 @@ async function runCall(options: {
           body.push(near);
         }
       } else {
-        body.push(formatProblem(exitProblem(result.exitCode, kept.output)));
+        body.push(formatProblem(exitProblem(result.exitCode)));
       }
     }
 
