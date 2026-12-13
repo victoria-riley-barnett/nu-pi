@@ -1,5 +1,33 @@
 # Changelog
 
+## [2.1.0] - 2026-12-13
+
+A habit names its own case, and a repair is a line `nu` runs.
+
+### Fixed
+
+- An internal command has no stderr redirect. `2>/dev/null` and `2>&1 |` answer
+  `do -i { … }`, and a `^program` keeps `err>` and `out+err>|`.
+- `2>$null` maps to `/dev/null`, because `$null` is no value.
+- The `echo` habit is gone: `nu` has `echo`, and `print` returns nothing to a
+  pipe.
+- `1>` and `2>` name their own word, so each hint is true.
+- `check` repairs a habit as `run` does, so one line gets one answer.
+- Exit 1 with no output names two readings: a search that matched nothing, and
+  a command that failed.
+- A byte answer names `lines`, the read that gives rows.
+
+### Added
+
+- Habits for `$x = 1`, `$x?.b`, `=~ -i` and a `sleep` without a unit.
+- An error outranks a deprecation warning, and `(problem nu …)` keeps the
+  sentence `nu` printed.
+
+### Tests
+
+- One lane, and it asks the world: 89 tests, each a real `nu`, the disk, or a
+  process. The name says so: `*.outside.spec.ts`.
+
 ## [2.0.4] - 2026-12-12
 
 The npm name is `nu-pi`, unscoped. The readme is the repository's readme.
