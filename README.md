@@ -24,6 +24,13 @@ Adds `nu`, but leaves bash in place. To keep only Nushell, change your Pi config
 { "defaultTools": ["read", "edit", "write", "nu"] }
 ```
 
+## Usage
+- `nu` runs one Nushell line, and answers with its value.
+- `mode: check` says what a line means, and runs nothing.
+- `mode: outline` reads a path as rows.
+- `mode: describe` asks the scope about one name.
+- `keep: <name>` stores a line, so a later call writes the name alone.
+
 ## Env Vars
 - `NU_PI_USER_CONFIG`
 - This release still reads `PI_NU_USER_CONFIG`.
