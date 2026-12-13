@@ -14,7 +14,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { checkLine } from "./check";
 import { configFor } from "./config";
-import nuBashExtension, { repairOf } from "./index";
+import nuBashExtension, { repairFor } from "./index";
 
 type RegisteredTool = Parameters<ExtensionAPI["registerTool"]>[0];
 
@@ -43,6 +43,8 @@ const HABITS: ReadonlyArray<{
   { line: "ls x 2>$null", runs: true, silent: true },
   { line: "^printf hi 2>/dev/null", runs: true },
   { line: "^printf hi 2>$null", runs: true },
+  // A bare program, with no `^` and no `/`: only the scope says what it is.
+  { line: "rg --version 2>/dev/null", runs: true },
   { line: "pnpm test && pnpm lint" },
   { line: "print $(ls)", runs: true },
   { line: "ls; echo $?", runs: true },
@@ -108,7 +110,7 @@ describe("a repair is a line nu reads", () => {
 
   for (const [index, habit] of HABITS.entries()) {
     it(`parses: ${habit.line}`, async () => {
-      const repair = repairOf(habit.line);
+      const repair = await repairFor(habit.line, dir, configFor(dir));
 
       expect(repair).not.toBeNull();
 
@@ -128,6 +130,19 @@ describe("a repair is a line nu reads", () => {
       }).toEqual({ line: repair?.line, errors: [] });
     }, 60_000);
   }
+
+  it("hands a bare program `err>`, not `do -i`", async () => {
+    // `rg` is no nu command, so nu runs it from `PATH` and its stderr is a
+    // program's, which is the one redirect it takes.
+    const repair = await repairFor(
+      "rg --version 2>/dev/null",
+      dir,
+      configFor(dir),
+    );
+
+    expect(repair?.line).toContain("err>");
+    expect(repair?.line).not.toContain("do -i");
+  }, 60_000);
 });
 
 /**
@@ -153,7 +168,7 @@ describe("a repaired line runs", () => {
 
   for (const habit of HABITS.filter((entry) => entry.runs)) {
     it(`runs: ${habit.line}`, async () => {
-      const repair = repairOf(habit.line);
+      const repair = await repairFor(habit.line, dir, configFor(dir));
 
       expect(repair).not.toBeNull();
 

@@ -195,7 +195,13 @@ describe("nushell tool calls", () => {
 
     expect(result.isError).toBe(true);
     expect(textOf(result)).toContain("(problem bashism");
-    expect(textOf(result)).toContain("err>");
+
+    // The line handed back is the answer, so it is a line a session can run:
+    // the error the habit swallowed stays swallowed, and the call is no error.
+    const line = textOf(result).match(/\(line "(.+)"\)/)?.[1];
+
+    expect(line).toBeTruthy();
+    expect((await run(line ?? "")).isError).toBe(false);
   }, 30_000);
 
   it("says what a line means and runs nothing", async () => {

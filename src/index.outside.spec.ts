@@ -209,6 +209,15 @@ describe("a run call", () => {
     });
   }, 30_000);
 
+  it("reads a bare program as a program, so its stderr is `err>`", async () => {
+    // `rg` is no nu command: nu runs it from `PATH`, and the refusal a redirect
+    // gets is the one a program gets.
+    const answer = textOf(await run("rg --version 2>/dev/null"));
+
+    expect(answer).toContain("err>");
+    expect(answer).not.toContain("do -i {");
+  }, 30_000);
+
   it("names the code for a failed line with no output", async () => {
     // A real search over a real file that holds no match: exit 1, no output.
     await writeFile(join(sessionDir, "notes.txt"), "a\nb\n");

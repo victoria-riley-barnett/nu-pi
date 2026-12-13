@@ -1,3 +1,4 @@
+import { externalsOf, type ScopeEntry, scopeOf } from "./scope";
 import { protectedRanges } from "./statements";
 
 /**
@@ -19,9 +20,12 @@ export interface Repair {
  */
 interface Habit {
   hint: string;
-  holds: (command: string) => boolean;
-  fix: (command: string) => string;
+  holds: (command: string, isProgram: ProgramOf) => boolean;
+  fix: (command: string, isProgram: ProgramOf) => string;
 }
+
+/** Whether one statement calls a program, as the scope answers it. */
+type ProgramOf = (statement: string) => boolean;
 
 /** The line's code, with every quoted span and comment blanked. */
 function unquoted(command: string) {
@@ -95,9 +99,26 @@ function firstWord(statement: string) {
   return unquoted(statement).trim().split(/\s+/)[0] ?? "";
 }
 
-/** A program takes a redirect; an internal command refuses one. `^` names it. */
-function runsProgram(statement: string) {
-  return firstWord(statement).startsWith("^");
+/**
+ * Whether one statement calls a program. A program takes a redirect; an
+ * internal command refuses one.
+ *
+ * `^` names a program, and a `/` names one by path, so both answer without the
+ * scope. A bare word falls through to `PATH` in nu, so the scope says which: nu
+ * calls a program on `PATH` an external, a builtin, alias or variable is nu's
+ * own, and a word the scope does not know stays internal, which is the answer
+ * that refuses least. No entries means no scope, and the same answer.
+ */
+function runsProgram(statement: string, entries?: readonly ScopeEntry[]) {
+  const head = firstWord(statement);
+
+  if (head.startsWith("^") || head.includes("/")) {
+    return true;
+  }
+
+  const found = entries?.find((entry) => entry.name === head);
+
+  return found?.kind === "external";
 }
 
 /** The statement with the span at [from, to) cut, and its spaces tidied. */
@@ -157,45 +178,70 @@ const OUT_FILE = /(^|\s)1>\s*/;
 const MERGE = /(^|\s)\d*>&\d+/;
 const MERGE_AT_END = /(^|\s)\d*>&\d+\s*$/;
 
+/**
+ * The heads a redirect habit reads as a program or not, so a caller asks nu
+ * about the bare words a redirect sits behind and about no others.
+ */
+export function programHeads(command: string) {
+  const heads: Array<string> = [];
+
+  for (const statement of statementsOf(command)) {
+    const code = unquoted(statement.text);
+
+    if (!DISCARD.test(code) && !MERGE.test(code)) {
+      continue;
+    }
+
+    const head = firstWord(statement.text);
+
+    // A word with a quote, a `$` or a `(` is nu's own value, not a name.
+    if (/^[A-Za-z0-9_.+-]+$/.test(head) && !heads.includes(head)) {
+      heads.push(head);
+    }
+  }
+
+  return heads;
+}
+
 const HABITS: ReadonlyArray<Habit> = [
   {
-    hint: "A program pipes both streams with `out+err>|`, and the pipe follows with no space. Write `^cmd out+err>| length`.",
-    holds: (command) =>
+    hint: "Pipe both streams with `out+err>|`, and no space before the `|`.",
+    holds: (command, isProgram) =>
       statementsOf(command).some(
         (statement) =>
           statement.next === "|" &&
           MERGE_AT_END.test(unquoted(statement.text)) &&
-          runsProgram(statement.text),
+          isProgram(statement.text),
       ),
-    fix: (command) =>
+    fix: (command, isProgram) =>
       perStatement(command, (statement, next) => {
         const found = next === "|" ? spanIn(statement, MERGE) : null;
 
-        return found && runsProgram(statement)
+        return found && isProgram(statement)
           ? swapSpan(statement, found, "out+err>").trimEnd()
           : statement;
       }),
   },
   {
-    hint: "An internal command cannot redirect stderr. Drop `2>&1` and keep the pipe: `ls src | length`.",
-    holds: (command) =>
+    hint: "An internal command has no stderr redirect. Drop `2>&1`.",
+    holds: (command, isProgram) =>
       statementsOf(command).some(
         (statement) =>
           statement.next === "|" &&
           MERGE_AT_END.test(unquoted(statement.text)) &&
-          !runsProgram(statement.text),
+          !isProgram(statement.text),
       ),
-    fix: (command) =>
+    fix: (command, isProgram) =>
       perStatement(command, (statement, next) => {
         const found = next === "|" ? spanIn(statement, MERGE) : null;
 
-        return found && !runsProgram(statement)
+        return found && !isProgram(statement)
           ? `${cutSpan(statement, found.index ?? 0, spanEnd(found))} `
           : statement;
       }),
   },
   {
-    hint: "The answer holds both streams already, so a bare `2>&1` adds nothing: drop it.",
+    hint: "Both streams arrive already. Drop `2>&1`.",
     holds: (command) =>
       statementsOf(command).some(
         (statement) =>
@@ -211,18 +257,17 @@ const HABITS: ReadonlyArray<Habit> = [
       }),
   },
   {
-    hint: "Bash's `2>` sends stderr to a file. An internal command refuses that word (`print` takes it as an argument) and `$null` is no value. `err>` keeps the failing exit code, so `do -i { ... }` drops the error and exits 0.",
-    holds: (command) =>
+    hint: "An internal command has no stderr redirect. `do -i { … }` runs it quietly.",
+    holds: (command, isProgram) =>
       statementsOf(command).some(
         (statement) =>
-          DISCARD.test(unquoted(statement.text)) &&
-          !runsProgram(statement.text),
+          DISCARD.test(unquoted(statement.text)) && !isProgram(statement.text),
       ),
-    fix: (command) =>
+    fix: (command, isProgram) =>
       perStatement(command, (statement) => {
         const found = spanIn(statement, DISCARD);
 
-        if (!found || runsProgram(statement)) {
+        if (!found || isProgram(statement)) {
           return statement;
         }
 
@@ -230,29 +275,29 @@ const HABITS: ReadonlyArray<Habit> = [
       }),
   },
   {
-    hint: "Bash's `2>` sends stderr to a file; a program writes it with `err>`, as in `^cmd err> /dev/null`. `$null` is no value, and `/dev/null` is the file.",
-    holds: (command) =>
+    hint: "A program's stderr goes to `err>`, as in `^cmd err> /dev/null`.",
+    holds: (command, isProgram) =>
       statementsOf(command).some(
         (statement) =>
-          DISCARD.test(unquoted(statement.text)) && runsProgram(statement.text),
+          DISCARD.test(unquoted(statement.text)) && isProgram(statement.text),
       ),
-    fix: (command) =>
+    fix: (command, isProgram) =>
       perStatement(command, (statement) => {
         const found = spanIn(statement, DISCARD);
 
-        return found && runsProgram(statement)
+        return found && isProgram(statement)
           ? swapSpan(statement, found, "err> /dev/null")
           : statement;
       }),
   },
   {
-    hint: "`1>` names a file for stdout in Nushell; the word is `out>`, as in `1 + 1 out> out.txt`.",
+    hint: "Name stdout with `out>`, not `1>`.",
     holds: (command) => OUT_FILE.test(unquoted(command)),
     fix: (command) =>
       rewrite(command, (code) => code.replace(/(^|\s)1>\s*/g, "$1out> ")),
   },
   {
-    hint: "`2>` names a file for stderr in Nushell; the word is `err>`, as in `^cmd err> err.txt`.",
+    hint: "Name stderr with `err>`, not `2>`.",
     holds: (command) => ERR_FILE.test(unquoted(command)),
     fix: (command) =>
       rewrite(command, (code) =>
@@ -399,9 +444,17 @@ const HABITS: ReadonlyArray<Habit> = [
   },
 ];
 
-/** The repair for a line with bash habits, or null when there is nothing to fix. */
-export function repairOf(command: string): Repair | null {
-  const held = HABITS.filter((habit) => habit.holds(command));
+/**
+ * The repair for a line with bash habits, or null when there is nothing to
+ * fix. `entries` is the scope the line runs in, so a bare program reads as a
+ * program; a caller without one reads every bare word as internal.
+ */
+export function repairOf(
+  command: string,
+  entries?: readonly ScopeEntry[],
+): Repair | null {
+  const isProgram: ProgramOf = (statement) => runsProgram(statement, entries);
+  const held = HABITS.filter((habit) => habit.holds(command, isProgram));
 
   if (held.length === 0) {
     return null;
@@ -409,6 +462,30 @@ export function repairOf(command: string): Repair | null {
 
   return {
     hints: held.map((habit) => habit.hint),
-    line: held.reduce((line, habit) => habit.fix(line), command),
+    line: held.reduce((line, habit) => habit.fix(line, isProgram), command),
   };
+}
+
+/**
+ * The repair a call gets, with nu deciding. The scope answers nu's own names
+ * and `which` answers the bare head, so `rg` reads as a program and `ls` does
+ * not. A line with no habit asks nu nothing: the scope is a spawn.
+ */
+export async function repairFor(
+  command: string,
+  cwd: string,
+  config: string,
+): Promise<Repair | null> {
+  // Whichever branch a habit takes, a habit that holds without the scope holds
+  // with it, so this answer decides whether a spawn is worth making.
+  if (repairOf(command) === null) {
+    return null;
+  }
+
+  const entries = [
+    ...(await scopeOf(cwd, config)),
+    ...(await externalsOf(programHeads(command), cwd, config)),
+  ];
+
+  return repairOf(command, entries);
 }

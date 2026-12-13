@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 
-export type ScopeKind = "command" | "alias" | "variable";
+export type ScopeKind = "command" | "alias" | "variable" | "external";
 
 export interface ScopeEntry {
   name: string;
@@ -9,6 +9,10 @@ export interface ScopeEntry {
 
 const CACHE_MS = 30_000;
 const cache = new Map<string, { at: number; entries: Array<ScopeEntry> }>();
+const externalCache = new Map<
+  string,
+  { at: number; entries: Array<ScopeEntry> }
+>();
 
 /**
  * One key, built from every value the answer depends on. A JSON array keeps
@@ -24,6 +28,23 @@ export const SCOPE_SCRIPT = `[(scope commands | each {|c| {name: $c.name, kind: 
  (scope variables | each {|v| {name: $v.name, kind: "variable"}})]
 | flatten
 | sort-by name
+| to json --raw`;
+
+/**
+ * The asked-for names that `PATH` holds a program for. `scope commands` lists
+ * nu's own names only, so a bare program is not in it, and `which` is the one
+ * word that answers. One spawn answers every name, because the scan of `PATH`
+ * is the work and not the name.
+ */
+export const EXTERNALS_SCRIPT = `$env.PI_NU_HEADS
+| split row "\\n"
+| uniq
+| where {|name| $name != "" }
+| each {|name|
+    let kinds = (which $name | get type)
+    {name: $name, kind: (if ($kinds | any {|kind| $kind == "external" }) { "external" } else { "none" })}
+  }
+| where {|entry| $entry.kind == "external"}
 | to json --raw`;
 
 /**
@@ -206,6 +227,48 @@ export async function scopeOf(cwd: string, config: string) {
       (entry) => entry && typeof entry.name === "string",
     );
     cache.set(cacheKey(config, cwd), { at: Date.now(), entries });
+    return entries;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * The names among `heads` that `PATH` holds a program for, as nu's own
+ * `external` kind. A repair that asks about no head spawns nothing, and an
+ * answer keeps for the same span the scope keeps.
+ */
+export async function externalsOf(
+  heads: readonly string[],
+  cwd: string,
+  config: string,
+): Promise<Array<ScopeEntry>> {
+  if (heads.length === 0) {
+    return [];
+  }
+
+  const key = cacheKey(config, cwd, [...heads].sort().join(" "));
+  const hit = externalCache.get(key);
+
+  if (hit && Date.now() - hit.at < CACHE_MS) {
+    return hit.entries;
+  }
+
+  const result = await runNu(EXTERNALS_SCRIPT, config, cwd, {
+    PI_NU_HEADS: heads.join("\n"),
+  });
+
+  if (result.exitCode !== 0) {
+    return [];
+  }
+
+  try {
+    const parsed = JSON.parse(result.output) as Array<ScopeEntry>;
+    const entries = parsed.filter(
+      (entry) =>
+        entry && typeof entry.name === "string" && entry.kind === "external",
+    );
+    externalCache.set(key, { at: Date.now(), entries });
     return entries;
   } catch {
     return [];

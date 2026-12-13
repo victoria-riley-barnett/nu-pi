@@ -6,7 +6,7 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { CARD_FOLDER, Cards, keepValues } from "./cards";
 import { checkLine, formatCheck } from "./check";
 import { digest } from "./config";
-import { repairOf } from "./habits";
+import { repairFor } from "./habits";
 import {
   digestOf,
   expandJet,
@@ -438,8 +438,9 @@ export async function checkCall(
   }
 
   // A check runs nothing, so a bash habit is the whole answer: the refusal a
-  // run gives, with the line to copy, and no parse behind it.
-  const repair = repairOf(call.text);
+  // run gives, with the line to copy, and no parse behind it. The scope decides
+  // a bare program, so `rg` reads as a program and `ls` does not.
+  const repair = await repairFor(call.text, call.cwd, call.config);
 
   if (repair) {
     record(journal, {
@@ -549,7 +550,7 @@ export async function runCall(options: {
     });
   }
 
-  const repair = repairOf(text);
+  const repair = await repairFor(text, cwd, config);
 
   if (repair) {
     record(journal, {

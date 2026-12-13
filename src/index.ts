@@ -70,7 +70,7 @@ function textOf(result: AgentToolResult<unknown>) {
 }
 
 export { exitProblem, getStateDir, headOf, outlineTarget } from "./calls";
-export { type Repair, repairOf } from "./habits";
+export { type Repair, repairFor, repairOf } from "./habits";
 
 export default function nuBashExtension(pi: ExtensionAPI) {
   pi.on("session_start", (_, ctx) => {
