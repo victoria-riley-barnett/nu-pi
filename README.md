@@ -1,5 +1,4 @@
 # nu-pi
-
 <img width="1558" height="395" alt="image" src="https://github.com/user-attachments/assets/c1b423d1-161b-4c36-b3d3-839ac4ff9bb1" />
 
 ```text
@@ -16,7 +15,6 @@ nu-pi corrects a 'bashism' as thinly as possible, so your agent writes readable 
 Other pi extensions swap the bash tool for Nushell, but not cleanly. nu-pi adds hints, and it answers a shell word with the nu command that does the same work. Your agent writes Nu, and stops translating Bash.
 
 ## Install
-
 1. You'll need [Nu](https://www.nushell.sh/book/installation.html) and [Pi](https://pi.dev/)
 2. `pi install npm:nu-pi`
 
@@ -27,10 +25,8 @@ Adds `nu`, but leaves bash in place. To keep only Nushell, change your Pi config
 ```
 
 ## Env Vars
-
-- `NU_PI_USER_CONFIG` names your own nu config, loaded before nu-pi's rules.
+- `NU_PI_USER_CONFIG`
 - This release still reads `PI_NU_USER_CONFIG`.
 
 ## Credits
-
 Credit to Shelton louis [@louiss0](https://github.com/louiss0) for [Pi bash tooljack-nu](https://pi.dev/packages/@code-fixer-23/pi-bash-tooljack-nu), my addition is mostly realizing we don't even need to lie about Bash for passable LLM scripts.
