@@ -10,7 +10,9 @@ nu:11  run  pnpm test && pnpm lint
 ```
 Agent generated Bash is annoying to read and reason about, however, LLMs do reasonably well at adjusting their actions when they learn by osmosis in a session.
 
-Pi-nu supports this process, correcting 'bashism' moments as thinly as possible so your agent writes human-readable Nu. Values render as Nu writes them: a table as a table.
+Pi-nu supports this process, correcting 'bashism' moments as thinly as possible so your agent writes human-readable Nu & tool results use rich, non-tabular output (nuon).
+
+Other pi extension can swap the bash tool for Nushell, but do not do so cleanly. By adding line sources (ie sh:, py:, nu:, show, text) and hints, your agent writes Nu by osmosis and stops translating Bash.
 
 ## Install
 
