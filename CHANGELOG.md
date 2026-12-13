@@ -26,8 +26,8 @@ Each hint names one habit, and each repair gives a line that `nu` runs.
 
 ### Tests
 
-- Holds 89 tests. Each test asks a real `nu`, the disk, or a process for the
-  answer. The file name shows the rule: `*.outside.spec.ts`.
+- Asks a real `nu`, the disk, or a process for every answer. That rule gives
+  89 tests, and the file name states it: `*.outside.spec.ts`.
 
 ## [2.0.4] - 2026-12-12
 
