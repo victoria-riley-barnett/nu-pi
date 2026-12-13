@@ -1,0 +1,168 @@
+/**
+ * Outside fact: the answer comes from outside this repo — a real nu, the disk,
+ * or a process. A test whose answer this repo's source states is not kept.
+ */
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import type {
+  ExtensionAPI,
+  ExtensionToolContext,
+} from "@earendil-works/pi-coding-agent";
+import { afterEach, beforeEach, vi } from "vitest";
+
+import nuBashExtension, { truncateBashToolOutput } from "./index";
+
+type RegisteredTool = Parameters<ExtensionAPI["registerTool"]>[0];
+
+describe("truncateBashToolOutput", () => {
+  let tempDir: string | undefined;
+  let stateDir: string | undefined;
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+
+    for (const dir of [tempDir, stateDir]) {
+      if (dir) {
+        await rm(dir, { recursive: true, force: true });
+      }
+    }
+
+    tempDir = undefined;
+    stateDir = undefined;
+  });
+
+  it("keeps a long answer beside the session, not in the tree under work", async () => {
+    tempDir = await mkdtemp(join(tmpdir(), "nu-tool-cwd-"));
+    stateDir = await mkdtemp(join(tmpdir(), "nu-tool-state-"));
+
+    const lines = Array.from({ length: 4000 }, (_, i) => `${i}`);
+    const output = lines.join("\n");
+    const expectedPath = join(stateDir, "cards", "7.txt");
+    const result = await truncateBashToolOutput(output, {
+      cwd: tempDir,
+      dir: stateDir,
+      name: "7",
+    });
+
+    expect(result.truncated).toBe(true);
+    // Both ends stay: the first rows and the last, never one half alone.
+    expect(result.output.startsWith("0\n1\n2\n")).toBe(true);
+    expect(result.output.trimEnd().endsWith("3999")).toBe(true);
+    expect(result.output).toContain("recall 7");
+    expect(result.problem).toMatchObject({
+      kind: "truncated",
+      path: "cards/7.txt",
+    });
+    await expect(readFile(expectedPath, "utf-8")).resolves.toBe(output);
+  });
+
+  it("keeps a short answer as a card too, so recall can give it back", async () => {
+    tempDir = await mkdtemp(join(tmpdir(), "nu-tool-cwd-"));
+    stateDir = await mkdtemp(join(tmpdir(), "nu-tool-state-"));
+
+    const result = await truncateBashToolOutput("2", {
+      cwd: tempDir,
+      dir: stateDir,
+      name: "8",
+    });
+
+    expect(result.truncated).toBe(false);
+    expect(result.path).toBe("cards/8.txt");
+    await expect(
+      readFile(join(stateDir, "cards", "8.txt"), "utf-8"),
+    ).resolves.toBe("2");
+  });
+});
+
+/**
+ * The real `nu`, so a call's answer is read the way a session reads it: the
+ * statement wrapping, the shipped config and the card beside the session meet.
+ */
+describe("a run call", () => {
+  let tool: RegisteredTool;
+  let sessionDir: string;
+
+  beforeEach(async () => {
+    const tools = new Map<string, RegisteredTool>();
+    const api = {
+      events: { emit: vi.fn() },
+      registerCommand: vi.fn(),
+      registerTool: (entry: RegisteredTool) => {
+        tools.set(entry.name, entry);
+      },
+      registerShortcut: vi.fn(),
+      on: vi.fn(),
+    } as unknown as ExtensionAPI;
+
+    nuBashExtension(api);
+    sessionDir = await mkdtemp(join(tmpdir(), "nu-tool-call-"));
+    tool = tools.get("nu") as RegisteredTool;
+  });
+
+  afterEach(async () => {
+    await rm(sessionDir, { recursive: true, force: true });
+  });
+
+  function run(command: string, extra: { mode?: string } = {}) {
+    return tool.execute(
+      "spec",
+      { command, ...extra } as Parameters<RegisteredTool["execute"]>[1],
+      undefined,
+      undefined,
+      {
+        cwd: sessionDir,
+        sessionManager: { getSessionDir: () => sessionDir },
+      } as unknown as ExtensionToolContext,
+    );
+  }
+
+  function textOf(result: Awaited<ReturnType<typeof run>>) {
+    return result.content
+      .map((part) => (part.type === "text" ? part.text : ""))
+      .join("\n")
+      .trim();
+  }
+
+  /** The answer without the header line that names the call. */
+  function answerOf(result: Awaited<ReturnType<typeof run>>) {
+    return textOf(result).split("\n").slice(1).join("\n");
+  }
+
+  it("keeps the other statements' answer when one statement fails", async () => {
+    // nu stops the script at the failed statement, so the answer it already
+    // printed is the one the refusal used to hide.
+    const answer = answerOf(await run("1 + 1\nnotacommand"));
+
+    expect(answer).toContain("2");
+    expect(answer).toContain("(problem nu");
+    expect(answer).not.toContain("the whole answer: recall");
+  }, 30_000);
+
+  it("sends stdout to the file the line names for stdout", async () => {
+    // A repair that swaps the two words still parses, so only the file tells.
+    // The call refuses first; the line it hands back is the one a session runs.
+    const refusal = await run("1 + 1 1> out.txt");
+    const line = textOf(refusal).match(/\(line "(.+)"\)/)?.[1];
+
+    expect(refusal.isError).toBe(true);
+    expect(line).toBeTruthy();
+
+    await run(line ?? "");
+
+    await expect(readFile(join(sessionDir, "out.txt"), "utf-8")).resolves.toBe(
+      "2",
+    );
+  }, 30_000);
+
+  it("reads the words after a repeated mode word as the path", async () => {
+    await mkdir(join(sessionDir, "src"), { recursive: true });
+    await writeFile(join(sessionDir, "src", "one.nu"), "let a = 1\n");
+
+    const text = textOf(await run("outline src", { mode: "outline" }));
+
+    expect(text).not.toContain("(problem missing");
+    expect(text).toContain("one.nu");
+  }, 30_000);
+});

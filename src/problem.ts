@@ -8,6 +8,8 @@ export type Problem =
   | { kind: "nu"; thing: string; wanted?: string; at?: string }
   | { kind: "unbound"; name: string; near: readonly string[] }
   | { kind: "missing"; path: string }
+  // The words go out as `say`, the word the line already writes prose with,
+  // so this field keeps that name.
   | { kind: "usage"; message: string }
   | { kind: "timeout"; seconds: number }
   | { kind: "truncated"; path: string; lines: string; bytes: string }

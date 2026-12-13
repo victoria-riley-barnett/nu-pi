@@ -10,6 +10,14 @@ export interface ScopeEntry {
 const CACHE_MS = 30_000;
 const cache = new Map<string, { at: number; entries: Array<ScopeEntry> }>();
 
+/**
+ * One key, built from every value the answer depends on. A JSON array keeps
+ * two paths from running together into one key.
+ */
+function cacheKey(...parts: readonly string[]) {
+  return JSON.stringify(parts);
+}
+
 /** The names in scope where a call runs: commands, aliases, variables. */
 export const SCOPE_SCRIPT = `[(scope commands | each {|c| {name: $c.name, kind: "command"}})
  (scope aliases | each {|a| {name: $a.name, kind: "alias"}})
@@ -160,10 +168,14 @@ export function nearestNames(
 
 /**
  * The entries a warm cache already holds, or null. The cache is the API: a
- * caller that needs names reads this one, and never asks nu again.
+ * caller that needs names reads this one, and never asks nu again. The key is
+ * the config and the directory, since both decide which names are in scope.
  */
-export function cachedScope(cwd: string): Array<ScopeEntry> | null {
-  const hit = cache.get(cwd);
+export function cachedScope(
+  cwd: string,
+  config = "",
+): Array<ScopeEntry> | null {
+  const hit = cache.get(cacheKey(config, cwd));
 
   if (!hit || Date.now() - hit.at >= CACHE_MS) {
     return null;
@@ -177,7 +189,7 @@ export function cachedScope(cwd: string): Array<ScopeEntry> | null {
  * file, and with a `use`. A short cache keeps a burst of calls to one boot.
  */
 export async function scopeOf(cwd: string, config: string) {
-  const hit = cachedScope(cwd);
+  const hit = cachedScope(cwd, config);
   if (hit) {
     return hit;
   }
@@ -193,7 +205,7 @@ export async function scopeOf(cwd: string, config: string) {
     const entries = parsed.filter(
       (entry) => entry && typeof entry.name === "string",
     );
-    cache.set(cwd, { at: Date.now(), entries });
+    cache.set(cacheKey(config, cwd), { at: Date.now(), entries });
     return entries;
   } catch {
     return [];
@@ -340,7 +352,9 @@ export function sigOf(command: CommandEntry, signature: Signature) {
 const sigCache = new Map<string, string>();
 
 export async function usageLine(name: string, cwd: string, config: string) {
-  const hit = sigCache.get(name);
+  // A signature follows the config and the directory, not only the name.
+  const key = cacheKey(config, cwd, name);
+  const hit = sigCache.get(key);
 
   if (hit !== undefined) {
     return hit;
@@ -352,7 +366,7 @@ export async function usageLine(name: string, cwd: string, config: string) {
   const line = command && signature ? sigOf(command, signature) : null;
 
   if (line !== null) {
-    sigCache.set(name, line);
+    sigCache.set(key, line);
   }
 
   return line;

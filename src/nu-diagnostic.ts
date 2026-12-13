@@ -65,6 +65,35 @@ interface Block {
   /** The lines after the header, for the block shape. */
   rest: string[];
   error: boolean;
+  /** The line the block starts on, and the line after it. */
+  start: number;
+  end: number;
+}
+
+/**
+ * The output with nu's `Error:` blocks removed. A refusal is restated as the
+ * problem value, so the block hides nothing, while the lines of the other
+ * statements are all a reader has left. A `Warning:` block stays: it names a
+ * replacement and the call ran.
+ */
+export function outputWithoutErrors(output: string): string {
+  const dropped = new Set<number>();
+
+  for (const block of blocksOf(output)) {
+    if (!block.error) {
+      continue;
+    }
+
+    for (let line = block.start; line < block.end; line += 1) {
+      dropped.add(line);
+    }
+  }
+
+  return output
+    .split(/\r?\n/)
+    .filter((_line, index) => !dropped.has(index))
+    .join("\n")
+    .trim();
 }
 
 /** Splits the output at every header, in either shape. */
@@ -81,13 +110,21 @@ function blocksOf(output: string): Array<Block> {
 
     if (!HEADER.test(head)) {
       // The short shape holds everything on its own line.
-      return { text: head, rest: [], error: head.startsWith("Error: ") };
+      return {
+        text: head,
+        rest: [],
+        error: head.startsWith("Error: "),
+        start,
+        end,
+      };
     }
 
     return {
       text: block.join("\n"),
       rest: block.slice(1),
       error: head.startsWith("Error: "),
+      start,
+      end,
     };
   });
 }

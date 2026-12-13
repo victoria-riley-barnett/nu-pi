@@ -1,3 +1,7 @@
+/**
+ * Outside fact: the answer comes from outside this repo — a real nu, the disk,
+ * or a process. A test whose answer this repo's source states is not kept.
+ */
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

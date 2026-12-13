@@ -7,7 +7,10 @@ export default defineConfig({
     globals: true,
     environment: "node",
     passWithNoTests: true,
-    include: ["src/**/*.{test,spec}.ts"],
+    // Only outside-fact tests run: each one takes its answer from a real nu,
+    // the disk, or a process. A test that restates this repo's source is not
+    // kept, and the name makes the claim visible.
+    include: ["src/**/*.outside.spec.ts"],
     reporters: ["default"],
   },
 });

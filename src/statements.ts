@@ -76,6 +76,76 @@ function rawStringAt(text: string, index: number) {
   return { hashes: cursor - index - 1, quote, bodyStart: cursor + 1 };
 }
 
+export interface ProtectedRange {
+  /** The first index of the span. */
+  start: number;
+  /** The first index after the span. */
+  end: number;
+}
+
+/**
+ * The spans a scan must not read: every quoted string and every comment. A
+ * habit inside one is data or prose, so it takes no repair and a fix leaves it
+ * alone. A `#` opens a comment only at a token start, the rule the splitter
+ * uses.
+ */
+export function protectedRanges(command: string): Array<ProtectedRange> {
+  const ranges: Array<ProtectedRange> = [];
+  let index = 0;
+
+  while (index < command.length) {
+    const char = command[index] ?? "";
+    const raw = char === "r" ? rawStringAt(command, index) : null;
+
+    if (raw) {
+      const closer = `${raw.quote}${"#".repeat(raw.hashes)}`;
+      const found = command.indexOf(closer, raw.bodyStart);
+      const end = found === -1 ? command.length : found + closer.length;
+
+      ranges.push({ start: index, end });
+      index = end;
+      continue;
+    }
+
+    if (char === '"' || char === "'") {
+      let cursor = index + 1;
+
+      while (cursor < command.length) {
+        if (char === '"' && command[cursor] === "\\") {
+          cursor += 2;
+          continue;
+        }
+
+        if (command[cursor] === char) {
+          cursor += 1;
+          break;
+        }
+
+        cursor += 1;
+      }
+
+      const end = Math.min(cursor, command.length);
+
+      ranges.push({ start: index, end });
+      index = end;
+      continue;
+    }
+
+    if (char === "#" && isTokenStart(command, index)) {
+      const newline = command.indexOf("\n", index);
+      const end = newline === -1 ? command.length : newline;
+
+      ranges.push({ start: index, end });
+      index = end;
+      continue;
+    }
+
+    index += 1;
+  }
+
+  return ranges;
+}
+
 /** True when a separator here would break a line that nu reads as continued. */
 function continuesHere(current: string) {
   return CONTINUATIONS.has(current.trimEnd().at(-1) ?? "");

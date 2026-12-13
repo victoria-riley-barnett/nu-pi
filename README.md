@@ -12,7 +12,7 @@ Agent generated Bash is annoying to read and reason about, however, LLMs do reas
 
 Pi-nu supports this process, correcting 'bashism' moments as thinly as possible so your agent writes human-readable Nu & tool results use rich, non-tabular output (nuon).
 
-Other pi extension can swap the bash tool for Nushell, but do not do so cleanly. By adding line sources (ie sh:, py:, nu:, show, text) and hints, your agent writes Nu by osmosis and stops translating Bash.
+Other pi extension can swap the bash tool for Nushell, but do not do so cleanly. Pi-nu adds hints, and answers a shell word with the nu command that does the same work, so your agent writes Nu by osmosis and stops translating Bash.
 
 ## Install
 
@@ -24,6 +24,18 @@ Adds `nu`, but leaves bash in place. To keep only Nushell, change your Pi config
 ```json
 { "defaultTools": ["read", "edit", "write", "nu"] }
 ```
+
+## Tests
+
+Every spec asks the world a question: does `nu` accept this line, does the card land on disk, does the process stop. A test that restates this repo's source earns nothing, so the repo keeps none. The name marks the claim: `*.outside.spec.ts`.
+
+```console
+$ pnpm test
+```
+
+`nu` must be on PATH. The suite spawns the real binary and takes about 2 s.
+
+A recorded answer is not a test here. The parser is a choice the source states; only a live `nu` answers for it. The specs stay out of the published tarball, so a package user gets code, not tests.
 
 ## Credits
 

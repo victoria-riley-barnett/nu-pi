@@ -1,4 +1,12 @@
-import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
+import {
+  appendFileSync,
+  closeSync,
+  fstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
 
 export type ToolMode = "run" | "check" | "outline" | "describe" | "keep";
@@ -53,6 +61,9 @@ const NAME = /^[a-z][a-z0-9-]*$/i;
 
 /** A digest holds the answer's first lines, and never more than this. */
 export const DIGEST_BYTES = 4096;
+
+/** A call reads the end of the journal, and never more than this. */
+export const TAIL_BYTES = 64 * 1024;
 
 /** A byte cut that keeps the text valid: a split character is dropped. */
 function cut(text: string, limit: number) {
@@ -159,6 +170,79 @@ function readRows(path: string): Array<unknown> {
     });
 }
 
+/**
+ * The highest id in the file's last rows, and what that read cost in bytes. A
+ * call needs one id, so it reads the tail and not the whole file.
+ */
+export function tailId(path: string): { id: number; bytes: number } {
+  let fd: number | undefined;
+
+  try {
+    fd = openSync(path, "r");
+
+    const size = fstatSync(fd).size;
+    const start = Math.max(0, size - TAIL_BYTES);
+    const buffer = Buffer.alloc(size - start);
+    let filled = 0;
+
+    while (filled < buffer.length) {
+      const read = readSync(
+        fd,
+        buffer,
+        filled,
+        buffer.length - filled,
+        start + filled,
+      );
+
+      if (read === 0) {
+        break;
+      }
+
+      filled += read;
+    }
+
+    const lines = buffer.subarray(0, filled).toString("utf-8").split("\n");
+
+    // A read that starts past byte 0 begins mid-row, so its first line is cut.
+    if (start > 0) {
+      lines.shift();
+    }
+
+    return { id: highestId(lines), bytes: filled };
+  } catch {
+    return { id: 0, bytes: 0 };
+  } finally {
+    if (fd !== undefined) {
+      closeSync(fd);
+    }
+  }
+}
+
+/** The highest id the rows carry. A line cut or damaged carries none. */
+function highestId(lines: readonly string[]) {
+  let id = 0;
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+
+    if (!trimmed) {
+      continue;
+    }
+
+    try {
+      const read = Number((JSON.parse(trimmed) as Partial<JournalRow>).id ?? 0);
+
+      if (Number.isFinite(read)) {
+        id = Math.max(id, read);
+      }
+    } catch {
+      // a line cut by the tail read, or damaged, carries no id
+    }
+  }
+
+  return id;
+}
+
 function appendRow(path: string, row: unknown) {
   mkdirSync(dirname(path), { recursive: true });
   appendFileSync(path, `${JSON.stringify(row)}\n`);
@@ -192,8 +276,13 @@ export class Journal {
     return readRows(this.jetsPath).map((jet) => normaliseJet(jet as Jet));
   }
 
+  /**
+   * The next id: one past the highest on disk, past the highest this process
+   * handed out, and one past the last append. The tail read sees a row another
+   * process wrote, because it opens the file and asks for its size.
+   */
   nextId() {
-    const kept = this.rows().reduce((last, row) => Math.max(last, row.id), 0);
+    const kept = tailId(this.path).id;
     const id = Math.max(kept, issued.get(this.dir) ?? 0) + 1;
 
     issued.set(this.dir, id);

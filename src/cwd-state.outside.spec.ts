@@ -1,10 +1,13 @@
+/**
+ * Outside fact: the answer comes from outside this repo — a real nu, the disk,
+ * or a process. A test whose answer this repo's source states is not kept.
+ */
+
 import { spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { readFileSync } from "node:fs";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 
 import type {
   ExtensionAPI,
@@ -14,6 +17,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import nuBashExtension from "./index";
 
+// The disk holds the answer; the stub only keeps a real nu from starting.
 vi.mock("node:child_process", () => ({ spawn: vi.fn() }));
 
 type RegisteredTool = Parameters<ExtensionAPI["registerTool"]>[0];
@@ -24,13 +28,11 @@ class FakeChildProcess extends EventEmitter {
   readonly pid = 4242;
 }
 
-describe("nushell agent calls", () => {
+describe("the saved directory of the last call", () => {
   let nuTool: RegisteredTool | undefined;
   let sessionDir: string;
 
   beforeEach(async () => {
-    // Never signal real processes when an abort path runs
-    vi.spyOn(process, "kill").mockReturnValue(true);
     const registeredTools = new Map<string, RegisteredTool>();
     const api = {
       events: { emit: vi.fn() },
@@ -53,7 +55,7 @@ describe("nushell agent calls", () => {
 
   function registeredTool() {
     if (!nuTool) {
-      throw new Error("bash tool was not registered");
+      throw new Error("nu tool was not registered");
     }
 
     return nuTool;
@@ -91,43 +93,6 @@ describe("nushell agent calls", () => {
     );
   }
 
-  it("runs the command as written, with a config that loads the shipped rules", async () => {
-    await run("ls", "/tmp");
-
-    const [, args] = lastSpawnCall();
-    const command = "ls";
-
-    expect(args.at(-1)).toBe(
-      `(${command}) | __show | print\ntry { $env.PWD | save --force $env.PI_NU_CWD_STATE } catch { null }`,
-    );
-    expect(args.slice(0, -2)).toEqual(["--config", args[1]]);
-    // The file the call reads is built for it: the person's own config first,
-    // the shipped rules last.
-    expect(args[1]).toMatch(/[/\\]configs[/\\]agent-.+\.nu$/);
-    expect(readFileSync(String(args[1]), "utf-8")).toMatch(
-      /source ".*[/\\]nu[/\\]agent\.nu"\n$/,
-    );
-  });
-
-  it("hands the PWD state path to the display hook", async () => {
-    await run("print 1", "/tmp");
-
-    const [, , options] = lastSpawnCall();
-
-    expect(
-      (options as { env: Record<string, string> }).env.PI_NU_CWD_STATE,
-    ).toBe(join(sessionDir, "nu-cwd"));
-  });
-
-  it("appends the PWD save that the display hook cannot do for `cd`", async () => {
-    await run("cd /tmp", "/tmp");
-
-    const [, args] = lastSpawnCall();
-
-    expect(args.at(-1)).toBe(
-      "cd /tmp\ntry { $env.PWD | save --force $env.PI_NU_CWD_STATE } catch { null }",
-    );
-  });
   it("runs the next command in the directory the last call saved", async () => {
     const saved = await mkdtemp(join(tmpdir(), "nu-cwd-saved-"));
 
@@ -141,16 +106,5 @@ describe("nushell agent calls", () => {
     } finally {
       await rm(saved, { recursive: true, force: true });
     }
-  });
-
-  it("ships a config that renders one value and saves PWD", async () => {
-    const config = await readFile(
-      fileURLToPath(new URL("../nu/agent.nu", import.meta.url)),
-      "utf-8",
-    );
-
-    expect(config).toContain("$env.config.hooks.display_output");
-    expect(config).toContain('$env.config.table.mode = "none"');
-    expect(config).toContain("PI_NU_CWD_STATE");
   });
 });

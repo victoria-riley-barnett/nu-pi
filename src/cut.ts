@@ -33,7 +33,8 @@ function startOfChar(buffer: Buffer, at: number) {
 
 /**
  * Cut text to its two ends near a byte budget, on a line break when there is
- * one close to the seam. The seam says how much went.
+ * one close to the seam. The seam says how much went. `lines` counts the whole
+ * answer lines that stay: a line the seam splits is not one of them.
  */
 function cutText(
   text: string,
@@ -62,10 +63,17 @@ function cutText(
   const headBytes = Buffer.byteLength(head, "utf-8");
   const tailBytes = Buffer.byteLength(tail, "utf-8");
 
+  // A break ends a whole line, so the head holds one line per break it keeps.
+  const headLines = head.split("\n").length - 1;
+  // The tail runs to the end of the text, so its last line is whole at a break.
+  const tailLines =
+    tailLine !== -1 ? tail.split("\n").length : tail.split("\n").length - 1;
+
   return {
     content: `${head}${seam(total - headBytes - tailBytes)}\n${tail}`,
     bytes: headBytes + tailBytes,
     total,
+    lines: headLines + tailLines,
   };
 }
 
@@ -137,7 +145,8 @@ export function keepBothEnds(
     return {
       content: cut.content,
       truncated: true,
-      outputLines: totalLines,
+      // The seam splits a line, so count the whole lines that stay.
+      outputLines: Math.min(cut.lines, totalLines),
       totalLines,
       outputBytes: cut.bytes,
       totalBytes,

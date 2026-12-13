@@ -31,6 +31,7 @@ import {
   diagnosticOf,
   diagnosticsOf,
   type NuDiagnostic,
+  outputWithoutErrors,
 } from "./nu-diagnostic";
 import { formatOutline, outlineOf } from "./outline";
 import { formatProblem, nearLine, type Problem } from "./problem";
@@ -46,7 +47,7 @@ import {
   searchName,
   usageLine,
 } from "./scope";
-import { wrapStatements } from "./statements";
+import { protectedRanges, wrapStatements } from "./statements";
 
 const NUSHELL_COMMAND = "nu";
 const CANCEL_HINT = "Press Escape to cancel.";
@@ -59,6 +60,11 @@ export { CARD_MAX_BYTES, capCard } from "./cut";
 
 /** How much of the call's first line the answer repeats. */
 const HEAD_ROOM = 60;
+/** The head's share of a long first line, before the mark. */
+const HEAD_KEEP = 40;
+/** The tail's share, so two similar long calls read apart. */
+const TAIL_KEEP = 18;
+
 type BashToolUpdate = AgentToolResult<undefined>;
 
 function killNushellProcessTree(pid?: number) {
@@ -81,8 +87,24 @@ function killNushellProcessTree(pid?: number) {
       process.kill(pid, "SIGTERM");
     } catch {
       // process tree already exited
+      return;
     }
   }
+
+  // A nu that ignores SIGTERM must not hold the call, so SIGKILL follows.
+  const kill = setTimeout(() => {
+    try {
+      process.kill(-pid, "SIGKILL");
+    } catch {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        // process tree already exited
+      }
+    }
+  }, 2000);
+
+  kill.unref();
 }
 
 /**
@@ -130,8 +152,9 @@ export interface Repair {
  * One bash habit, kept together with its fix: a hint alone leaves the model
  * arguing, and a fix alone leaves it without the reason to try again.
  *
- * Nu reads a quoted span as data, so a habit inside one is not a habit and a
- * fix must not rewrite one: `2>&1` in `^bash -c '...'` is bash's, not ours.
+ * Nu reads a quoted span as data and a comment as prose, so a habit inside one
+ * is not a habit and a fix must not rewrite one: `2>&1` in `^bash -c '...'` is
+ * bash's, not ours.
  */
 interface Habit {
   hint: string;
@@ -139,26 +162,31 @@ interface Habit {
   fix: (command: string) => string;
 }
 
-/** A double-quoted string, a single-quoted string, or a raw string. */
-function quotedSpan() {
-  return /r#*'[\s\S]*?'#*|'(?:[^']|'')*'|"(?:[^"\\]|\\.)*"/g;
-}
-
-/** The line's code, with every quoted span blanked, so a scan reads no quote. */
+/** The line's code, with every quoted span and comment blanked. */
 function unquoted(command: string) {
-  return command.replace(quotedSpan(), (span) => " ".repeat(span.length));
+  let out = "";
+  let from = 0;
+
+  for (const range of protectedRanges(command)) {
+    out +=
+      command.slice(from, range.start) +
+      " ".repeat(Math.max(0, range.end - range.start));
+    from = range.end;
+  }
+
+  return out + command.slice(from);
 }
 
-/** `change` over the line's code, and never over a quoted span. */
+/** `change` over the line's code, and never over a quoted span or a comment. */
 function rewrite(command: string, change: (code: string) => string) {
   let out = "";
   let from = 0;
 
-  for (const span of command.matchAll(quotedSpan())) {
-    const at = span.index ?? 0;
-
-    out += change(command.slice(from, at)) + span[0];
-    from = at + span[0].length;
+  for (const range of protectedRanges(command)) {
+    out +=
+      change(command.slice(from, range.start)) +
+      command.slice(range.start, range.end);
+    from = range.end;
   }
 
   return out + change(command.slice(from));
@@ -166,13 +194,18 @@ function rewrite(command: string, change: (code: string) => string) {
 
 const HABITS: ReadonlyArray<Habit> = [
   {
-    hint: "`2>` names a file in Nushell. Send stderr with `err>` and both streams with `out+err>`.",
+    hint: "`2>` names a file in Nushell. Write stderr with `err>`, stdout with `out>`, and pipe both streams with `out+err>|`.",
     holds: (command) => /(^|[\s|;])\d+>/.test(unquoted(command)),
     fix: (command) =>
       rewrite(command, (code) =>
         code
-          .replace(/\d*>&\d+/g, "out+err>")
-          .replace(/(^|[\s|;])[12]>\s*/g, "$1err> "),
+          // A pipe follows: the pipe form keeps the streams, with no space.
+          .replace(/(\s*)\d*>&\d+\s*(?=\|)/g, "$1out+err>")
+          // Elsewhere the tool already merges both streams, so it is dropped.
+          .replace(/\s*\d*>&\d+/g, "")
+          // `1>` is stdout and `2>` is stderr, so each keeps its own word.
+          .replace(/(^|[\s|;])2>\s*/g, "$1err> ")
+          .replace(/(^|[\s|;])1>\s*/g, "$1out> "),
       ),
   },
   {
@@ -553,7 +586,9 @@ interface ToolReply {
 export function headOf(text: string) {
   const [first = "", ...rest] = text.split("\n");
   const cut =
-    first.length > HEAD_ROOM ? `${first.slice(0, HEAD_ROOM)}…` : first;
+    first.length > HEAD_ROOM
+      ? `${first.slice(0, HEAD_KEEP)} … ${first.slice(-TAIL_KEEP)}`
+      : first;
 
   return rest.length > 0 ? `${cut} …` : cut;
 }
@@ -684,11 +719,28 @@ function keepCall(
   });
 }
 
+/**
+ * A mode's target: the words after the mode's own name, when a call names the
+ * mode twice. Only the mode in use loses its word, so a folder called `run` or
+ * `check` keeps its name in the path. More text must follow, or the word is the
+ * target itself.
+ */
+function targetOf(mode: "outline" | "describe", text: string) {
+  const [head = "", ...rest] = text.trim().split(/\s+/);
+
+  return head === mode && rest.length > 0 ? rest.join(" ") : text.trim();
+}
+
+/** The path an outline reads, with a repeated `outline` word dropped. */
+export function outlineTarget(text: string) {
+  return targetOf("outline", text);
+}
+
 function outlineCall(
   journal: Journal,
   call: { id: number; text: string; cwd: string },
 ): ToolReply {
-  const target = call.text || ".";
+  const target = outlineTarget(call.text) || ".";
   const path = resolve(call.cwd, target);
 
   record(journal, {
@@ -771,7 +823,7 @@ async function describeCall(
   journal: Journal,
   call: { id: number; text: string; cwd: string; config: string },
 ): Promise<ToolReply> {
-  const target = call.text.trim();
+  const target = targetOf("describe", call.text);
   const entries = await scopeOf(call.cwd, call.config);
   const jets = jetNames(journal.jets());
 
@@ -1033,21 +1085,20 @@ async function runCall(options: {
 
     const answer = notices.length === 0 ? kept.output : keepValues(kept.output);
 
-    if (answer && !diagnostic) {
-      body.push(answer);
+    // One refused statement must not hide the others: the error block is
+    // restated as the problem below, and the rest of the answer still shows.
+    const shown = diagnostic ? outputWithoutErrors(answer) : answer;
+
+    if (shown) {
+      body.push(shown);
     }
 
     for (const notice of notices) {
       body.push(formatProblem(await nuProblem(notice, cwd, config)));
     }
 
-    // The refusal replaces the wall of text, so the card keeps the rest and one
-    // line says where. Without it the model loses the other lines nu printed.
-    if (diagnostic && kept.output) {
-      body.push(`the whole answer: recall ${id}`);
-    }
-
-    if (kept.problem && !diagnostic) {
+    // A refusal no longer hides the answer, so the cut still names its card.
+    if (kept.problem) {
       body.push(formatProblem(kept.problem));
       body.push(`the whole answer: recall ${id}`);
     }
