@@ -554,7 +554,7 @@ export function formatScope(
     `${counts.command ?? 0} commands`,
     `${counts.alias ?? 0} aliases`,
     `${counts.variable ?? 0} variables`,
-    jets.length > 0 ? `jets: ${jets.join(", ")}` : "no jets yet",
+    jets.length > 0 ? `jets: ${jets.join(", ")}` : "no jets",
   ].join(" · ");
 
   const rows = entries
@@ -562,7 +562,8 @@ export function formatScope(
     .map((entry) => `${entry.name.padEnd(24)} ${entry.kind}`);
 
   const hidden = Math.max(0, entries.length - rows.length);
-  const tail = hidden > 0 ? [`… ${hidden} more; \`describe <name>\``] : [];
+  const tail =
+    hidden > 0 ? [`… ${hidden} more. \`describe <name>\` reads one.`] : [];
 
   return [head, ...rows, ...tail].join("\n");
 }

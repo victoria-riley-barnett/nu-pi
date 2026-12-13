@@ -79,7 +79,7 @@ def recall [id: int, --raw (-r)] {
     let dir = ($env.NU_PI_CARDS? | default ($env.PI_NU_CARDS? | default ""))
 
     if $dir == "" {
-        return ("(problem usage" + (char nl) + "  (say \"This shell keeps no cards.\")" + (char nl) + ")")
+        return ("(problem usage" + (char nl) + "  (say \"Set `NU_PI_CARDS` to read cards.\")" + (char nl) + ")")
     }
 
     let n = ($id | into string)

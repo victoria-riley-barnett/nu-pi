@@ -205,7 +205,7 @@ export function programHeads(command: string) {
 
 const HABITS: ReadonlyArray<Habit> = [
   {
-    hint: "Pipe both streams with `out+err>|`, and no space before the `|`.",
+    hint: "Pipe both streams with `out+err>|`. Put no space before `|`.",
     holds: (command, isProgram) =>
       statementsOf(command).some(
         (statement) =>
@@ -241,7 +241,7 @@ const HABITS: ReadonlyArray<Habit> = [
       }),
   },
   {
-    hint: "Both streams arrive already. Drop `2>&1`.",
+    hint: "Both streams arrive on their own. Drop `2>&1`.",
     holds: (command) =>
       statementsOf(command).some(
         (statement) =>
@@ -308,17 +308,17 @@ const HABITS: ReadonlyArray<Habit> = [
       ),
   },
   {
-    hint: "Nushell joins commands with `;`, not `&&`.",
+    hint: "Join commands with `;`, not `&&`.",
     holds: (command) => /(^|[^&])&&/.test(unquoted(command)),
     fix: (command) => rewrite(command, (code) => code.replace(/&&/g, ";")),
   },
   {
-    hint: "Nushell interpolates with `(...)`, not `$(...)`.",
+    hint: "Interpolate with `(...)`, not `$(...)`.",
     holds: (command) => /\$\(/.test(unquoted(command)),
     fix: (command) => rewrite(command, (code) => code.replace(/\$\(/g, "(")),
   },
   {
-    hint: "Nushell keeps the exit code in `$env.LAST_EXIT_CODE`, not `$?`.",
+    hint: "Read the exit code from `$env.LAST_EXIT_CODE`, not `$?`.",
     holds: (command) => /(?<![_\w])\$\?/.test(unquoted(command)),
     fix: (command) =>
       rewrite(command, (code) =>
@@ -326,7 +326,7 @@ const HABITS: ReadonlyArray<Habit> = [
       ),
   },
   {
-    hint: "Nushell's `mkdir` makes each parent already, so it takes no `-p`.",
+    hint: "Drop `-p`. `mkdir` makes each parent.",
     holds: (command) =>
       /(^|[\s;|])mkdir\s+(-p|--parents)\b/.test(unquoted(command)),
     fix: (command) =>
@@ -354,7 +354,7 @@ const HABITS: ReadonlyArray<Habit> = [
       ),
   },
   {
-    hint: "Nushell reads part of a string with `str substring A..B`, not `str slice A..B`.",
+    hint: "Read part of a string with `str substring A..B`.",
     holds: (command) => /\bstr\s+slice\b/.test(unquoted(command)),
     fix: (command) =>
       rewrite(command, (code) =>
@@ -362,7 +362,7 @@ const HABITS: ReadonlyArray<Habit> = [
       ),
   },
   {
-    hint: "Nushell cuts a string to its first N characters with `str substring 0..N`, not `str truncate N`.",
+    hint: "Write `str substring 0..N`, not `str truncate N`.",
     holds: (command) => /\bstr\s+truncate\b/.test(unquoted(command)),
     fix: (command) =>
       rewrite(command, (code) =>
@@ -370,13 +370,13 @@ const HABITS: ReadonlyArray<Habit> = [
       ),
   },
   {
-    hint: "Nushell loops with `for x in $list { ... }`, not `foreach`.",
+    hint: "Loop with `for x in $list { ... }`.",
     holds: (command) => /(^|[\s;|])foreach\b/.test(unquoted(command)),
     fix: (command) =>
       rewrite(command, (code) => code.replace(/(^|[\s;|])foreach\b/g, "$1for")),
   },
   {
-    hint: "`sort` orders a whole list. Name a column with `sort-by COLUMN`.",
+    hint: "`sort` orders a list. Name a column with `sort-by`.",
     // One bare word is a column: a flag, a pipe and the end of the line are not.
     // Two words stay nu's own usage error, which names the signature to write.
     holds: (command) =>
@@ -392,7 +392,7 @@ const HABITS: ReadonlyArray<Habit> = [
       ),
   },
   {
-    hint: "Nushell declares a variable with `let`, not with a bare `$x =`: write `let x = 1`. `$env.X =` stays as it is.",
+    hint: "Declare a variable with `let`: `let x = 1`. `$env.X =` stays.",
     holds: (command) =>
       /(^|[\s;|])\$[A-Za-z_]\w*\s*=(?!=|~)/.test(unquoted(command)),
     fix: (command) =>
@@ -401,7 +401,7 @@ const HABITS: ReadonlyArray<Habit> = [
       ),
   },
   {
-    hint: "Nushell reads `$x?.b` as `($x | get b?)`; `get` has no `-i` flag in 0.117.",
+    hint: "Write `($x | get b?)`. `get` takes no `-i` in 0.117.",
     holds: (command) =>
       /\$[A-Za-z_]\w*\?\.[A-Za-z_]\w*(?!\.)/.test(unquoted(command)),
     fix: (command) =>
@@ -413,7 +413,7 @@ const HABITS: ReadonlyArray<Habit> = [
       ),
   },
   {
-    hint: 'Nushell has no `-i` on `=~`; the flag goes in the pattern as `(?i)`: `=~ "(?i)x"`.',
+    hint: 'Put the flag in the pattern: `=~ "(?i)x"`.',
     holds: (command) => flagInPattern(command) !== null,
     fix: (command) => {
       const found = flagInPattern(command);
@@ -429,7 +429,7 @@ const HABITS: ReadonlyArray<Habit> = [
     },
   },
   {
-    hint: "A duration needs a unit: `sleep 6sec`, not `sleep 6`.",
+    hint: "Give a duration a unit: `sleep 6sec`.",
     holds: (command) =>
       /(^|[\s;|])sleep\s+\d+(?![\w.])(?=\s*(?:$|[;|)\]}]))/.test(
         unquoted(command),

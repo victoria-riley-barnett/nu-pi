@@ -232,7 +232,7 @@ export function keepCall(
       body: [
         formatProblem({
           kind: "usage",
-          message: `The jet file would not take ${call.name}.`,
+          message: `The jet file did not save ${call.name}.`,
         }),
       ],
       isError: true,

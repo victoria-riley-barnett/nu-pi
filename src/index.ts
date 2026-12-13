@@ -84,7 +84,7 @@ export default function nuBashExtension(pi: ExtensionAPI) {
     name: NU_TOOL,
     label: "nu",
     description:
-      "Run one Nushell line. The answer names the line first, then its value. A call that cannot mean anything answers with `(problem kind …)`, not a stack of errors.",
+      "Run one Nushell line. The answer names the line first, then its value. A line that cannot run answers `(problem kind …)`.",
     promptSnippet: "Run Nushell in the current working directory",
     promptGuidelines: [],
     parameters: Type.Object({
@@ -115,7 +115,7 @@ export default function nuBashExtension(pi: ExtensionAPI) {
       timeout: Type.Optional(
         Type.Number({
           description:
-            "Seconds before the call is aborted. Defaults to 120. A longer run needs this set.",
+            "Seconds until the call stops. Defaults to 120. Raise it for a longer run.",
         }),
       ),
     }),
