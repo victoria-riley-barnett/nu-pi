@@ -1,5 +1,9 @@
 # Changelog
 
+## [2.0.4] - 2026-12-12
+
+The npm name is `nu-pi`, unscoped. The readme is the repository's readme.
+
 ## [2.0.3] - 2026-12-11
 
 The readme is the repository's readme. No npm description. The licence names

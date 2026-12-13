@@ -1,22 +1,22 @@
 {
-  "name": "@victoria-rb/pi-nu",
-  "version": "2.0.3",
+  "name": "nu-pi",
+  "version": "2.0.4",
   "description": "Nushell for pi.",
-  "type": "module",
   "license": "MIT",
-  "keywords": [
-    "pi-package",
-    "pi",
-    "pi-coding-agent",
-    "extension",
-    "nushell",
-    "nu",
-    "shell"
-  ],
+  "type": "module",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/victoria-riley-barnett/pi-nu.git"
+    "url": "git+https://github.com/victoria-riley-barnett/nu-pi.git"
   },
+  "homepage": "https://github.com/victoria-riley-barnett/nu-pi#readme",
+  "bugs": {
+    "url": "https://github.com/victoria-riley-barnett/nu-pi/issues"
+  },
+  "keywords": [
+    "pi-package",
+    "nushell",
+    "nu"
+  ],
   "engines": {
     "node": ">=22.19.0"
   },
@@ -29,7 +29,8 @@
   "pi": {
     "extensions": [
       "src/index.ts"
-    ]
+    ],
+    "changelogPath": "CHANGELOG.md"
   },
   "scripts": {
     "test": "vitest run",
@@ -38,18 +39,18 @@
     "format": "biome check --write ."
   },
   "dependencies": {},
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-tui": "*",
+    "@sinclair/typebox": "*"
+  },
   "devDependencies": {
     "@biomejs/biome": "^2.4.16",
     "@earendil-works/pi-coding-agent": "^1.9.1",
+    "@earendil-works/pi-tui": "^1.9.1",
     "@sinclair/typebox": "^0.34.41",
     "@types/node": "^24.10.1",
     "typescript": "~6.0.3",
-    "vitest": "^4.1.11",
-    "@earendil-works/pi-tui": "^1.9.1"
-  },
-  "peerDependencies": {
-    "@earendil-works/pi-coding-agent": "*",
-    "@sinclair/typebox": "*",
-    "@earendil-works/pi-tui": "*"
+    "vitest": "^4.1.11"
   }
 }
