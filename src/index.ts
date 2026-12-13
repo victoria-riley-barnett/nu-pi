@@ -5,7 +5,6 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { Container, Text } from "@earendil-works/pi-tui";
 import { Type } from "@sinclair/typebox";
-
 import {
   CWD_STATE_FILE,
   checkCall,
@@ -13,16 +12,30 @@ import {
   getStateDir,
   keepCall,
   outlineCall,
-  personOperations,
   readSavedCwd,
   runCall,
   sessionId,
 } from "./calls";
+import { CARD_FOLDER, Cards } from "./cards";
 import { configFor } from "./config";
 import { Journal, type ToolMode } from "./journal";
+import { NuProcess } from "./process";
 import { scopeOf } from "./scope";
 
 export { CARD_MAX_BYTES, capCard } from "./cut";
+
+/**
+ * The published name for one answer kept as a card: `Cards` owns the work, and
+ * this signature is the one a reader already holds.
+ */
+export async function truncateBashToolOutput(
+  output: string,
+  options: { cwd: string; dir: string; name: string },
+) {
+  return new Cards(options.dir).truncate(output, {
+    name: options.name,
+  });
+}
 
 /**
  * A line that outlives this answers `(problem timeout …)` instead of holding
@@ -56,13 +69,7 @@ function textOf(result: AgentToolResult<unknown>) {
     .join("\n");
 }
 
-export {
-  exitProblem,
-  getStateDir,
-  headOf,
-  outlineTarget,
-  truncateBashToolOutput,
-} from "./calls";
+export { exitProblem, getStateDir, headOf, outlineTarget } from "./calls";
 export { type Repair, repairOf } from "./habits";
 
 export default function nuBashExtension(pi: ExtensionAPI) {
@@ -223,7 +230,11 @@ export default function nuBashExtension(pi: ExtensionAPI) {
     }
 
     return {
-      operations: personOperations(dir, configFor(dir)),
+      operations: new NuProcess({
+        config: configFor(dir),
+        cwdStatePath: join(dir, CWD_STATE_FILE),
+        cards: join(dir, CARD_FOLDER),
+      }).operations(),
     };
   });
 }
