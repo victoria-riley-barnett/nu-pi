@@ -42,6 +42,9 @@
     "@earendil-works/pi-tui": "*",
     "@sinclair/typebox": "*"
   },
+  "overrides": {
+    "minimatch": "11.0.13"
+  },
   "devDependencies": {
     "@biomejs/biome": "^2.4.16",
     "@earendil-works/pi-coding-agent": "^1.9.1",
