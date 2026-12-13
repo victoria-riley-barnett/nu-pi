@@ -25,11 +25,10 @@ Adds `nu`, but leaves bash in place. To keep only Nushell, change your Pi config
 ```
 
 ## Usage
-- `nu` runs one Nushell line. The answer holds its value.
-- `mode: check` shows what a line means. It does not run the line.
-- `mode: outline` reads a path as rows.
-- `mode: describe` asks the scope about one name.
-- `keep: <name>` stores a line. A later call writes the name, and the line runs.
+- `nu mode: check` lints a nu command.
+- `nu mode: outline` reads a path as structured rows.
+- `nu mode: describe` inspect types (command, alias, extern) 
+- `nu keep: <name>` store an alias (for the agent).
 
 ## Env Vars
 - `NU_PI_USER_CONFIG`
