@@ -1,4 +1,4 @@
-# pi-nu
+# nu-pi
 
 <img width="1558" height="395" alt="image" src="https://github.com/user-attachments/assets/c1b423d1-161b-4c36-b3d3-839ac4ff9bb1" />
 
