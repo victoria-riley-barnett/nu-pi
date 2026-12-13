@@ -289,7 +289,7 @@ function flagInPattern(command: string) {
     : null;
 }
 
-/** A stream dropped, a stream written to a file, and both merged. */
+/** A stream dropped, a stream sent to a file, and both streams merged. */
 const DISCARD = /(^|\s)2>\s*(?:\/dev\/null|\$null)\b/;
 const ERR_FILE = /(^|\s)2>(?!\s*(?:\/dev\/null|\$null)\b)(?!&)\s*/;
 const OUT_FILE = /(^|\s)1>\s*/;
@@ -316,7 +316,7 @@ const HABITS: ReadonlyArray<Habit> = [
       }),
   },
   {
-    hint: "An internal command refuses `2>&1`, which Nushell writes as `out+err>` and allows for a program only. Drop it and keep the pipe: `ls src | length`.",
+    hint: "An internal command cannot redirect stderr. Drop `2>&1` and keep the pipe: `ls src | length`.",
     holds: (command) =>
       statementsOf(command).some(
         (statement) =>
@@ -1043,9 +1043,9 @@ async function nuProblem(
 
 /**
  * A failure with no parseable error, so only the code is left to read. When the
- * line printed nothing either, the problem names how to read that code: as a
- * value from `complete`, or not at all with `ignore`. An empty answer and code
- * 1 read two ways, and the line cannot say which one it is.
+ * line printed nothing either, the problem names two readings for the code: a
+ * search that matched nothing, or a command that failed. The line cannot say
+ * which one it is, so the words name both.
  */
 export function exitProblem(code: number, output: string): Problem {
   return {
