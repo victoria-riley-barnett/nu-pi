@@ -24,7 +24,7 @@ import {
   type JournalRow,
   TAIL_BYTES,
   tailId,
-} from "./journal";
+} from "./store";
 
 function rowOf(cwd: string, text: string, over: Partial<JournalRow> = {}) {
   return {

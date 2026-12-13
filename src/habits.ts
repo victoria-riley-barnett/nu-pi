@@ -1,5 +1,5 @@
-import { externalsOf, type ScopeEntry, scopeOf } from "./scope";
-import { protectedRanges } from "./statements";
+import { protectedRanges } from "./line";
+import { externalsOf, type ScopeEntry, scopeOf } from "./nu";
 
 /**
  * Bash habits nu reads as something else. Each names the fix and returns the

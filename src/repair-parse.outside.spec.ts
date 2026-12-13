@@ -11,10 +11,9 @@ import type {
   ExtensionToolContext,
 } from "@earendil-works/pi-coding-agent";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-
-import { checkLine } from "./check";
-import { configFor } from "./config";
 import nuBashExtension, { repairFor } from "./index";
+import { checkLine } from "./line";
+import { configFor } from "./process";
 
 type RegisteredTool = Parameters<ExtensionAPI["registerTool"]>[0];
 

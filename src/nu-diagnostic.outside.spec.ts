@@ -13,7 +13,7 @@ import {
   diagnosticsOf,
   type NuDiagnostic,
   outputWithoutErrors,
-} from "./nu-diagnostic";
+} from "./nu";
 
 interface Run {
   stdout: string;

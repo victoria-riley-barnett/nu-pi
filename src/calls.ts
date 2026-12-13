@@ -3,40 +3,39 @@ import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 
-import { CARD_FOLDER, Cards, keepValues } from "./cards";
-import { checkLine, formatCheck } from "./check";
-import { digest } from "./config";
+import { formatProblem, nearLine, type Problem } from "./answer";
 import { repairFor } from "./habits";
+import { checkLine, formatCheck } from "./line";
 import {
+  describedAnything,
+  describeName,
+  diagnosticOf,
+  diagnosticsOf,
+  formatDescription,
+  formatScope,
+  formatSearch,
+  type NuDiagnostic,
+  nearestNames,
+  outputWithoutErrors,
+  type ScopeEntry,
+  scopeOf,
+  searchName,
+  usageLine,
+} from "./nu";
+import { formatOutline, outlineOf } from "./outline";
+import { type BashToolUpdate, digest, NuProcess } from "./process";
+import {
+  CARD_FOLDER,
+  Cards,
   digestOf,
   expandJet,
   type Journal,
   type JournalRow,
   jetNameProblem,
   jetNames,
+  keepValues,
   type ToolMode,
-} from "./journal";
-import {
-  diagnosticOf,
-  diagnosticsOf,
-  type NuDiagnostic,
-  outputWithoutErrors,
-} from "./nu-diagnostic";
-import { formatOutline, outlineOf } from "./outline";
-import { formatProblem, nearLine, type Problem } from "./problem";
-import { type BashToolUpdate, NuProcess } from "./process";
-import {
-  describedAnything,
-  describeName,
-  formatDescription,
-  formatScope,
-  formatSearch,
-  nearestNames,
-  type ScopeEntry,
-  scopeOf,
-  searchName,
-  usageLine,
-} from "./scope";
+} from "./store";
 
 export const CWD_STATE_FILE = "nu-cwd";
 
