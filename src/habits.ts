@@ -94,9 +94,28 @@ function perStatement(
     .join("");
 }
 
-/** The statement's first word, with its quoted spans left as data. */
+/** A statement's first word, with its quoted spans left as data. */
 function firstWord(statement: string) {
   return unquoted(statement).trim().split(/\s+/)[0] ?? "";
+}
+
+/**
+ * Whether `mut <name>` stands before this point. nu allows `$name = …` to
+ * reassign a mutable variable, so that line is not the bash habit.
+ */
+function declaresMut(before: string, name: string) {
+  return new RegExp(`(^|[\\s;|])mut\\s+${name}\\b`).test(before);
+}
+
+/** The first `$x = …` that no `mut x` stands before, or null. */
+function onceAssigned(code: string) {
+  for (const found of code.matchAll(/(^|[\s;|])\$([A-Za-z_]\w*)\s*=(?!=|~)/g)) {
+    if (!declaresMut(code.slice(0, found.index), found[2])) {
+      return found;
+    }
+  }
+
+  return null;
 }
 
 /**
@@ -393,11 +412,16 @@ const HABITS: ReadonlyArray<Habit> = [
   },
   {
     hint: "Declare a variable with `let`: `let x = 1`. `$env.X =` stays.",
-    holds: (command) =>
-      /(^|[\s;|])\$[A-Za-z_]\w*\s*=(?!=|~)/.test(unquoted(command)),
+    holds: (command) => onceAssigned(unquoted(command)) !== null,
     fix: (command) =>
       rewrite(command, (code) =>
-        code.replace(/(^|[\s;|])\$([A-Za-z_]\w*)\s*=(?!=|~)/g, "$1let $2 ="),
+        code.replace(
+          /(^|[\s;|])\$([A-Za-z_]\w*)\s*=(?!=|~)/g,
+          (match, lead: string, name: string, at: number, all: string) =>
+            declaresMut(all.slice(0, at), name)
+              ? match
+              : `${lead}let ${name} =`,
+        ),
       ),
   },
   {

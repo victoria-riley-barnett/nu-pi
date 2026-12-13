@@ -156,6 +156,11 @@ describe("a run call", () => {
     );
   }, 30_000);
 
+  it("runs a reassignment of a mutable variable", async () => {
+    // `mut x` makes `$x = …` valid nu, so the habit for a bare `$x = 1` must skip it.
+    expect(answerOf(await run("mut p = 0; $p = 1; $p"))).toBe("1");
+  }, 30_000);
+
   it("runs a line whose habit sits in a comment or a string", async () => {
     // The line is valid nu: a `&&` in prose, and one inside a string, are data.
     expect(answerOf(await run("print hi # a && b"))).toBe("hi");
