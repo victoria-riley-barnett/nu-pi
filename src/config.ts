@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 
 const NUSHELL = "nu";
 
-/** pi-nu's own rules, in the order a call reads them. */
+/** nu-pi's own rules, in the order a call reads them. */
 export const AGENT_CONFIG = fileURLToPath(
   new URL("../nu/agent.nu", import.meta.url),
 );
@@ -72,7 +72,7 @@ const built = new Map<string, string>();
 
 /**
  * A config that loads the person's aliases, commands and env first, then
- * pi-nu's display rules, because the last word wins. `--config` replaces the
+ * nu-pi's display rules, because the last word wins. `--config` replaces the
  * file nu would read, so an alias reaches a call only through this one.
  *
  * Written on first use and kept: the read stays sync, so a timeout is armed
@@ -96,7 +96,7 @@ export function configFor(dir: string) {
           "",
         ]
       : []),
-    "# pi-nu's rules last, so they have the last word.",
+    "# nu-pi's rules last, so they have the last word.",
     `source ${literal(AGENT_CONFIG)}`,
     "",
   ].join("\n");
