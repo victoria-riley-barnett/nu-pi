@@ -5,7 +5,7 @@
 
 import { spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,6 +19,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { cleanupTemporaryDirs, getStateDir } from "./calls";
 import nuBashExtension from "./index";
+import { configFor } from "./process";
 
 // The disk holds the answer; the stub only keeps a real nu from starting.
 vi.mock("node:child_process", () => ({ spawn: vi.fn() }));
@@ -126,5 +127,29 @@ describe("a run with no session", () => {
     cleanupTemporaryDirs();
 
     expect(existsSync(dir)).toBe(false);
+  });
+
+  it("recreates the config after its temporary state dir disappears", () => {
+    const cwd = join(tmpdir(), `nu-config-heal-${process.pid}`);
+    const ctx = {
+      cwd,
+      sessionManager: { getSessionDir: () => "" },
+    } as unknown as ExtensionContext;
+    const dir = getStateDir(ctx);
+
+    try {
+      const config = configFor(dir);
+      const text = readFileSync(config, "utf-8");
+
+      rmSync(dir, { recursive: true, force: true });
+
+      const healed = configFor(dir);
+
+      expect(healed).toBe(config);
+      expect(existsSync(healed)).toBe(true);
+      expect(readFileSync(healed, "utf-8")).toBe(text);
+    } finally {
+      cleanupTemporaryDirs();
+    }
   });
 });

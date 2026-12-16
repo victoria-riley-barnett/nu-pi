@@ -92,6 +92,52 @@ describe("nushell tool calls", () => {
     expect(answerOf(result)).toBe("2");
   }, 30_000);
 
+  it("names what each combiner does, one sentence each", async () => {
+    const result = await run("ls | select name type size | first 3");
+    const about = (result.details as { about?: string }).about ?? "";
+
+    expect(about).toContain(
+      "List the filenames, sizes, and modification times of items in a directory.",
+    );
+    expect(about).toContain(
+      "Select only these columns or rows from the input.",
+    );
+    expect(about).toContain("Return only the first several rows of the input.");
+    expect(about).not.toContain("Opposite of");
+  }, 30_000);
+
+  it("names the combiner of a nested form, then its inner forms", async () => {
+    const result = await run("let n = (ls | length); $n | first 2");
+    const about = (result.details as { about?: string }).about ?? "";
+    const order = [
+      "Create a variable and give it a value.",
+      "List the filenames, sizes, and modification times of items in a directory.",
+      "Count the number of items",
+      "Return only the first several rows of the input.",
+    ].map((sentence) => about.indexOf(sentence));
+
+    expect(order.every((at) => at !== -1)).toBe(true);
+    expect([...order].sort((left, right) => left - right)).toEqual(order);
+  }, 30_000);
+
+  it("names a combiner inside a closure", async () => {
+    const result = await run("ls | each {|f| open $f } | length");
+    const about = (result.details as { about?: string }).about ?? "";
+
+    expect(about).toContain("List the filenames");
+    expect(about).toContain("Run a closure on each row of the input list");
+    expect(about).toContain("Load a file into a cell");
+    expect(about).toContain("Count the number of items");
+  }, 30_000);
+
+  it("names a repeated combiner once", async () => {
+    const result = await run("ls | first 1 | first 2");
+    const about = (result.details as { about?: string }).about ?? "";
+    const hits = about.match(/Return only the first/g) ?? [];
+
+    expect(hits).toHaveLength(1);
+  }, 30_000);
+
   it("keeps a program's first line in the answer, not the whole of it", async () => {
     const result = await run("let a = 1\n$a + 1");
 

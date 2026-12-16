@@ -7,6 +7,7 @@ import { formatProblem, nearLine, type Problem } from "./answer";
 import { repairFor } from "./habits";
 import { checkLine, formatCheck } from "./line";
 import {
+  aboutOf,
   describedAnything,
   describeName,
   diagnosticOf,
@@ -82,8 +83,8 @@ export function cleanupTemporaryDirs() {
 /**
  * Where the state files live. `pi --no-session` reports no usable session
  * directory, so fall back to a temporary one named after the folder the run
- * started in. A saved `cd` belongs to that folder: a shared temporary dir would
- * hand one run's directory to the next one, whatever folder it started in.
+ * started in and the process. A saved `cd` belongs to that folder, and the
+ * process id keeps another run in the same folder from deleting this config.
  */
 export function getStateDir(ctx: ExtensionContext) {
   const dir = ctx.sessionManager.getSessionDir();
@@ -100,7 +101,7 @@ export function getStateDir(ctx: ExtensionContext) {
     return known;
   }
 
-  const path = join(tmpdir(), `nu-pi-${digest(ctx.cwd)}`);
+  const path = join(tmpdir(), `nu-pi-${digest(ctx.cwd)}-${process.pid}`);
   mkdirSync(path, { recursive: true });
   temporary.set(ctx.cwd, path);
 
@@ -165,6 +166,15 @@ function reply(options: {
     },
     isError: options.isError,
   };
+}
+
+/** What the line does, in nu's own words; a miss leaves the line silent. */
+async function aboutFor(command: string, cwd: string, config: string) {
+  try {
+    return await aboutOf(command, cwd, config);
+  } catch {
+    return undefined;
+  }
 }
 
 /** The journal never costs a call its answer. */
@@ -468,7 +478,7 @@ export async function checkCall(
       text: call.text,
       // The line ran nothing: it waits for one that nu can read.
       state: "waits",
-      waits: "bashism",
+      waits: repair.kind,
       // No card file backs this row, so there is nothing to link.
       out: null,
     });
@@ -479,13 +489,16 @@ export async function checkCall(
       text: call.text,
       body: [
         formatProblem({
-          kind: "bashism",
+          kind: repair.kind,
           hint: repair.hints.join(" "),
           line: repair.line,
         }),
       ],
       isError: true,
-      details: { refusal: "bashism" },
+      details: {
+        refusal: repair.kind,
+        about: await aboutFor(call.text, call.cwd, call.config),
+      },
     });
   }
 
@@ -525,6 +538,8 @@ export async function checkCall(
     out: null,
   });
 
+  const about = await aboutFor(call.text, call.cwd, call.config);
+
   return reply({
     id: call.id,
     mode: "check",
@@ -535,6 +550,7 @@ export async function checkCall(
       statements: check.term.length,
       writes: check.writes,
       paths: check.paths,
+      ...(about ? { about } : {}),
     },
   });
 }
@@ -578,7 +594,7 @@ export async function runCall(options: {
       text,
       // The line ran nothing: it waits for one that nu can read.
       state: "waits",
-      waits: "bashism",
+      waits: repair.kind,
       // No card file backs this row, so there is nothing to link.
       out: null,
     });
@@ -589,13 +605,16 @@ export async function runCall(options: {
       text,
       body: [
         formatProblem({
-          kind: "bashism",
+          kind: repair.kind,
           hint: repair.hints.join(" "),
           line: repair.line,
         }),
       ],
       isError: true,
-      details: { refusal: "bashism" },
+      details: {
+        refusal: repair.kind,
+        about: await aboutFor(text, cwd, config),
+      },
     });
   }
 
@@ -727,6 +746,8 @@ export async function runCall(options: {
       jet: expanded?.jet.name,
     });
 
+    const about = await aboutFor(command, cwd, config);
+
     return reply({
       id,
       mode: "run",
@@ -740,6 +761,7 @@ export async function runCall(options: {
         truncated: kept.truncated,
         output: body.join("\n"),
         jet: expanded?.jet.name,
+        ...(about ? { about } : {}),
       },
     });
   } finally {

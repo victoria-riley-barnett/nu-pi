@@ -3,7 +3,11 @@ import type {
   AgentToolResult,
   ExtensionAPI,
 } from "@earendil-works/pi-coding-agent";
-import { Container, Text } from "@earendil-works/pi-tui";
+import {
+  type Component,
+  Container,
+  wrapTextWithAnsi,
+} from "@earendil-works/pi-tui";
 import { Type } from "@sinclair/typebox";
 import {
   CWD_STATE_FILE,
@@ -74,6 +78,107 @@ function textOf(result: AgentToolResult<unknown>) {
     .join("\n");
 }
 
+/** Lines without the terminal width's trailing padding, so HTML stays tight. */
+class NuText implements Component {
+  private text: string;
+  private readonly indent: string;
+  private cachedWidth = -1;
+  private cachedLines: readonly string[] = [];
+
+  constructor(text = "", indent = "") {
+    this.text = text;
+    this.indent = indent;
+  }
+
+  setText(text: string) {
+    if (text === this.text) {
+      return;
+    }
+
+    this.text = text;
+    this.cachedWidth = -1;
+  }
+
+  invalidate() {
+    this.cachedWidth = -1;
+  }
+
+  render(width: number) {
+    if (this.cachedWidth === width) {
+      return this.cachedLines;
+    }
+
+    this.cachedWidth = width;
+    this.cachedLines = wrapTextWithAnsi(
+      this.text.replace(/\t/g, "   "),
+      Math.max(1, width - this.indent.length),
+    ).map((line) => `${this.indent}${line}`);
+
+    return this.cachedLines;
+  }
+}
+
+interface Painter {
+  fg(
+    color:
+      | "accent"
+      | "toolTitle"
+      | "toolOutput"
+      | "text"
+      | "muted"
+      | "dim"
+      | "error"
+      | "warning"
+      | "success",
+    text: string,
+  ): string;
+  bold(text: string): string;
+  italic(text: string): string;
+}
+
+/** Drop blank lines at the ends, so a card has no wasted space below. */
+function trimEmpty(lines: Array<string>) {
+  let start = 0;
+  let end = lines.length;
+
+  while (start < end && lines[start]?.trim() === "") {
+    start += 1;
+  }
+
+  while (end > start && lines[end - 1]?.trim() === "") {
+    end -= 1;
+  }
+
+  return lines.slice(start, end);
+}
+
+/** One body line: problems stand out, hints and the line to copy read apart. */
+function paintLine(theme: Painter, line: string) {
+  const trimmed = line.trimStart();
+
+  if (trimmed.startsWith("(problem")) {
+    return theme.bold(theme.fg("error", line));
+  }
+
+  if (trimmed.startsWith("(hint")) {
+    return theme.fg("warning", line);
+  }
+
+  if (trimmed.startsWith("(line")) {
+    return theme.fg("success", line);
+  }
+
+  if (trimmed.startsWith("(thing") || trimmed.startsWith("(wanted")) {
+    return theme.fg("error", line);
+  }
+
+  if (trimmed.startsWith("(at")) {
+    return theme.fg("muted", line);
+  }
+
+  return theme.fg("text", line);
+}
+
 export { exitProblem, getStateDir, headOf, outlineTarget } from "./calls";
 export { type Repair, repairFor, repairOf } from "./habits";
 
@@ -136,11 +241,16 @@ export default function nuBashExtension(pi: ExtensionAPI) {
     }),
     renderCall(args, theme, context) {
       const text =
-        context.lastComponent instanceof Text
+        context.lastComponent instanceof NuText
           ? context.lastComponent
-          : new Text("", 0, 0);
+          : new NuText();
+      const command = String(args.command ?? "").replace(/\s*\n\s*/g, " ; ");
+      const mode = args.mode && args.mode !== "run" ? args.mode : "";
+      const label = theme.bold(theme.fg("accent", "nu"));
+      const modeText = mode === "" ? "" : `  ${theme.fg("warning", mode)}`;
+      const title = theme.bold(theme.fg("toolTitle", command));
 
-      text.setText(theme.fg("toolTitle", theme.bold(callLine(args))));
+      text.setText(`${label}${modeText}  ${title}`);
 
       return text;
     },
@@ -149,20 +259,30 @@ export default function nuBashExtension(pi: ExtensionAPI) {
         context.lastComponent instanceof Container
           ? context.lastComponent
           : new Container();
-      const [head = "", ...body] = textOf(result).split("\n");
+      const details = result.details as { about?: string } | undefined;
+      const about = details?.about;
+      const [, ...rawBody] = textOf(result).split("\n");
+      const body = trimEmpty(rawBody);
       const shown = options.expanded ? body : body.slice(0, PREVIEW_LINES);
 
       box.clear();
-      box.addChild(new Text(theme.fg("muted", tagOf(head)), 0, 0));
+
+      if (about) {
+        box.addChild(new NuText(theme.italic(theme.fg("muted", about)), "  "));
+      }
 
       if (shown.length > 0) {
-        box.addChild(
-          new Text(
-            shown.map((line) => theme.fg("toolOutput", line)).join("\n"),
-            0,
-            0,
-          ),
-        );
+        const lines = shown.map((line, index) => {
+          const clean = line.replace(/\s+$/, "");
+          const painted = paintLine(theme, clean);
+
+          // A table header row reads better dim, above the rows it names.
+          return index === 0 && /^#\s/.test(clean.trimStart())
+            ? theme.fg("muted", clean)
+            : painted;
+        });
+
+        box.addChild(new NuText(lines.join("\n"), "  "));
       }
 
       if (shown.length < body.length) {
@@ -170,7 +290,7 @@ export default function nuBashExtension(pi: ExtensionAPI) {
         const rest = body.length - shown.length;
 
         box.addChild(
-          new Text(theme.fg("muted", `… ${rest} more lines, ${hint}`), 0, 0),
+          new NuText(theme.fg("muted", `… ${rest} more lines, ${hint}`), "  "),
         );
       }
 

@@ -78,11 +78,11 @@ export class NuProcess {
    * The arguments for one nu. A call keeps where `cd` left it; a person's `!`
    * line runs as their own shell would, and keeps nothing.
    */
-  private args(command: string, saveCwd = false) {
+  private async args(command: string, saveCwd = false) {
     const save = saveCwd ? SAVE_CWD : "";
     // A wrapped statement carries its own save, so a `cd` survives a later
     // failure. A single statement has no wrapper, so the save ends the script.
-    const wrapped = wrapStatements(command, "__show", saveCwd, save);
+    const wrapped = await wrapStatements(command, "__show", saveCwd, save);
     const script = wrapped ?? (save === "" ? command : `${command}\n${save}`);
 
     return ["--config", this.options.config, "-c", script];
@@ -99,6 +99,7 @@ export class NuProcess {
   ) {
     const { cwd, signal, onUpdate } = options;
     const cwdStatePath = this.options.cwdStatePath;
+    const args = await this.args(command, true);
 
     return new Promise<{
       output: string;
@@ -118,7 +119,7 @@ export class NuProcess {
         env.PI_NU_CARDS = this.options.cards;
       }
 
-      const child = spawn(NUSHELL_COMMAND, this.args(command, true), {
+      const child = spawn(NUSHELL_COMMAND, args, {
         cwd,
         detached: process.platform !== "win32",
         env,
@@ -205,9 +206,11 @@ export class NuProcess {
     };
 
     return {
-      exec: (command, cwd, options) =>
-        new Promise((settle, reject) => {
-          const child = spawn(NUSHELL_COMMAND, this.args(command), {
+      exec: async (command, cwd, options) => {
+        const args = await this.args(command);
+
+        return new Promise((settle, reject) => {
+          const child = spawn(NUSHELL_COMMAND, args, {
             cwd,
             detached: process.platform !== "win32",
             env: { ...process.env, ...options.env, ...state },
@@ -262,7 +265,8 @@ export class NuProcess {
 
             settle({ exitCode: code ?? 1 });
           });
-        }),
+        });
+      },
     };
   }
 }
@@ -346,9 +350,11 @@ export function configFor(dir: string) {
   const path = join(dir, "configs", `agent-${digest(user ?? "none")}.nu`);
   const known = built.get(path);
 
-  if (known) {
+  if (known && existsSync(known)) {
     return known;
   }
+
+  built.delete(path);
 
   const text = [
     ...(user

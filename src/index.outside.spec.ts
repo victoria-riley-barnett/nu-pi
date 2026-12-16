@@ -186,6 +186,33 @@ describe("a run call", () => {
     expect(textOf(result)).not.toContain("(problem bashism");
   }, 30_000);
 
+  it("answers a parse fix with the line to copy, and records the row as waiting", async () => {
+    const result = await run('let d = "src"; ls $d/*.nu');
+    const text = textOf(result);
+
+    expect(result.isError).toBe(true);
+    expect(text).toContain("(problem parse");
+    expect(text).toContain("($d)/*.nu");
+
+    const rows = (await readFile(join(sessionDir, "nu-journal.nuon"), "utf-8"))
+      .split("\n")
+      .filter(Boolean)
+      .map(
+        (line) =>
+          JSON.parse(line) as {
+            mode?: string;
+            state?: string;
+            waits?: string;
+          },
+      );
+
+    expect(rows.at(-1)).toMatchObject({
+      mode: "run",
+      state: "waits",
+      waits: "parse",
+    });
+  }, 30_000);
+
   it("answers a bash habit under check, and records the row as waiting", async () => {
     // A check runs nothing, so the refusal is the whole answer: the same one a
     // run gives, with the line to copy.

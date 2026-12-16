@@ -5,11 +5,14 @@
 
 import { spawn } from "node:child_process";
 
+import { type Form, formsOf } from "./ast";
+
 export type ScopeKind = "command" | "alias" | "variable" | "external";
 
 export interface ScopeEntry {
   name: string;
   kind: ScopeKind;
+  description?: string;
 }
 
 const CACHE_MS = 30_000;
@@ -28,7 +31,7 @@ function cacheKey(...parts: readonly string[]) {
 }
 
 /** The names in scope where a call runs: commands, aliases, variables. */
-export const SCOPE_SCRIPT = `[(scope commands | each {|c| {name: $c.name, kind: "command"}})
+export const SCOPE_SCRIPT = `[(scope commands | each {|c| {name: $c.name, kind: "command", description: $c.description}})
  (scope aliases | each {|a| {name: $a.name, kind: "alias"}})
  (scope variables | each {|v| {name: $v.name, kind: "variable"}})]
 | flatten
@@ -236,6 +239,80 @@ export async function scopeOf(cwd: string, config: string) {
   } catch {
     return [];
   }
+}
+
+/** One sentence from nu's description, as written. */
+function firstSentence(text: string) {
+  const trimmed = text.trim();
+  const end = trimmed.search(/[.!?](?:\s|$)/);
+
+  return end === -1 ? trimmed : trimmed.slice(0, end + 1).trim();
+}
+
+/** A form's Nu description, with the projected forms nested inside it. */
+interface Projection {
+  description: string;
+  forms: Array<Projection>;
+}
+
+/** Recurse over the parse; each combiner gives its Nu description. */
+function project(
+  forms: readonly Form[],
+  descriptions: ReadonlyMap<string, string>,
+): Array<Projection> {
+  return forms.map((form) => ({
+    description: descriptions.get(form.combiner) ?? "",
+    forms: project(form.forms, descriptions),
+  }));
+}
+
+/** Recurse over the projection; one sentence each, and a repeat stays once. */
+function shortView(projections: readonly Projection[]) {
+  const sentences: Array<string> = [];
+  const seen = new Set<string>();
+
+  const walk = (nodes: readonly Projection[]) => {
+    for (const node of nodes) {
+      const sentence = firstSentence(node.description);
+
+      if (sentence !== "" && !seen.has(sentence)) {
+        seen.add(sentence);
+        sentences.push(sentence);
+      }
+
+      walk(node.forms);
+    }
+  };
+
+  walk(projections);
+
+  return sentences.join(" ");
+}
+
+/**
+ * What the line does, projected from Nu descriptions only. Parse the line to
+ * forms, give each combiner its description, then recurse on that projection
+ * for the short view. A repeat stays once.
+ */
+export async function aboutOf(
+  command: string,
+  cwd: string,
+  config: string,
+): Promise<string | undefined> {
+  const forms = await formsOf(command, cwd);
+  const descriptions = new Map(
+    (await scopeOf(cwd, config))
+      .filter(
+        (entry): entry is ScopeEntry & { description: string } =>
+          entry.kind === "command" &&
+          typeof entry.description === "string" &&
+          entry.description.trim() !== "",
+      )
+      .map((entry) => [entry.name, entry.description]),
+  );
+  const view = shortView(project(forms, descriptions));
+
+  return view === "" ? undefined : view;
 }
 
 /**

@@ -11,6 +11,7 @@ import { spawn } from "node:child_process";
 import { statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
+import { astOf } from "./ast";
 import type { ScopeEntry } from "./nu";
 
 const DECLARATIONS = new Set([
@@ -32,26 +33,6 @@ const DECLARATIONS = new Set([
   "source",
   "use",
 ]);
-
-const CONTINUATIONS = new Set([
-  "|",
-  "+",
-  "-",
-  "*",
-  "/",
-  "=",
-  ",",
-  "&",
-  "<",
-  ">",
-]);
-
-interface ScanState {
-  quote: string | null;
-  rawHashes: number;
-  comment: boolean;
-  depth: number;
-}
 
 function isTokenStart(text: string, index: number) {
   if (index === 0) {
@@ -152,146 +133,6 @@ export function protectedRanges(command: string): Array<ProtectedRange> {
   return ranges;
 }
 
-/** True when a separator here would break a line that nu reads as continued. */
-function continuesHere(current: string) {
-  return CONTINUATIONS.has(current.trimEnd().at(-1) ?? "");
-}
-
-function splitAt(command: string, separators: Set<string>) {
-  const pieces: Array<string> = [];
-  const state: ScanState = {
-    quote: null,
-    rawHashes: 0,
-    comment: false,
-    depth: 0,
-  };
-  let current = "";
-  let index = 0;
-
-  const flush = () => {
-    const piece = current.trim();
-
-    if (piece) {
-      pieces.push(piece);
-    }
-
-    current = "";
-  };
-
-  while (index < command.length) {
-    const char = command[index];
-
-    if (state.comment) {
-      if (char === "\n") {
-        state.comment = false;
-      }
-      index += 1;
-      continue;
-    }
-
-    if (state.quote) {
-      if (state.rawHashes > 0) {
-        const closer = `${state.quote}${"#".repeat(state.rawHashes)}`;
-
-        if (command.startsWith(closer, index)) {
-          current += closer;
-          index += closer.length;
-          state.quote = null;
-          state.rawHashes = 0;
-          continue;
-        }
-      } else if (char === "\\") {
-        current += command.slice(index, index + 2);
-        index += 2;
-        continue;
-      } else if (char === state.quote) {
-        state.quote = null;
-        current += char;
-        index += 1;
-        continue;
-      }
-
-      current += char;
-      index += 1;
-      continue;
-    }
-
-    const raw = rawStringAt(command, index);
-
-    if (raw) {
-      state.quote = raw.quote;
-      state.rawHashes = raw.hashes;
-      current += command.slice(index, raw.bodyStart);
-      index = raw.bodyStart;
-      continue;
-    }
-
-    if (char === "#" && isTokenStart(command, index)) {
-      state.comment = true;
-      index += 1;
-      continue;
-    }
-
-    if (char === '"' || char === "'") {
-      state.quote = char;
-      current += char;
-      index += 1;
-      continue;
-    }
-
-    if (char === "(" || char === "[" || char === "{") {
-      state.depth += 1;
-      current += char;
-      index += 1;
-      continue;
-    }
-
-    if (char === ")" || char === "]" || char === "}") {
-      state.depth = Math.max(0, state.depth - 1);
-      current += char;
-      index += 1;
-      continue;
-    }
-
-    if (state.depth === 0 && separators.has(char)) {
-      if (char === "\n" && continuesHere(current)) {
-        current += char;
-        index += 1;
-        continue;
-      }
-
-      flush();
-      index += 1;
-      continue;
-    }
-
-    current += char;
-    index += 1;
-  }
-
-  flush();
-
-  return pieces;
-}
-
-/** The statements of a command, with comments and blank lines removed. */
-export function splitStatements(command: string) {
-  return splitAt(command, new Set([";", "\n"]));
-}
-
-/** The stages of one statement: the parts between `|` at depth zero. */
-export function pipelineStages(statement: string) {
-  return splitAt(statement, new Set(["|"]));
-}
-
-/**
- * The term a call means: one stage list per statement. The journal keeps this
- * beside the exact bytes, so a later pass can compare traces.
- */
-export function termOf(command: string) {
-  return splitStatements(command).map(pipelineStages);
-}
-
 export function isDeclaration(statement: string) {
   const first = statement.split(/[\s(]/, 1)[0]?.toLowerCase() ?? "";
 
@@ -303,24 +144,27 @@ export function isDeclaration(statement: string) {
 }
 
 /**
- * The script that prints every statement's value, or null when the command is
- * one statement and the display hook already renders it. Pass `force` when a
- * later statement follows the command, so the hook no longer sees its value.
+ * Every statement as its own line, so each value reaches the answer. The
+ * statements and stages are nu's own parse, so strings, comments and blocks
+ * never split in the wrong place. `save` follows each wrapped statement: a
+ * `cd` writes the new directory at once, so a later failure cannot lose it.
  */
-/**
- * Every statement as its own line, so each value reaches the answer. `save`
- * follows each wrapped statement: a `cd` writes the new directory at once, so
- * a later failure cannot lose it.
- */
-export function wrapStatements(
+export async function wrapStatements(
   command: string,
   render = "__show",
   force = false,
   save = "",
 ) {
-  const statements = splitStatements(command);
+  const parsed = await astOf(command);
 
-  if (statements.length === 0 || (!force && statements.length < 2)) {
+  // A line nu cannot parse goes to nu as written, so nu reports its own error.
+  if (!parsed || parsed.error || parsed.statements.length === 0) {
+    return null;
+  }
+
+  const statements = parsed.statements;
+
+  if (!force && statements.length < 2) {
     return null;
   }
 
@@ -522,11 +366,14 @@ export async function checkLine(
   const file = join(options.dir, `nu-check-${options.name}.nu`);
   writeFileSync(file, text, "utf-8");
 
-  const stdout = await runCheck(file, options.config, options.cwd);
+  const [stdout, parsed] = await Promise.all([
+    runCheck(file, options.config, options.cwd),
+    astOf(text, options.cwd),
+  ]);
 
   return {
     text,
-    term: termOf(text),
+    term: parsed?.term ?? [],
     diagnostics: diagnosticsOf(stdout, text),
     writes: writesOf(text),
     paths: pathsOf(text, options.cwd),

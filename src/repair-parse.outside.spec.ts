@@ -52,11 +52,15 @@ const HABITS: ReadonlyArray<{
   { line: 'let x = "abc"; print ($x | str slice 1..2)', runs: true },
   { line: 'let y = "abc"; print ($y | str truncate 5)', runs: true },
   { line: "foreach x in [1] { print $x }", runs: true },
+  { line: "cp -R a b" },
   { line: "ls | sort name", runs: true },
   { line: "$x = 1", runs: true },
   { line: "let x = {b: 1}; $x?.b", runs: true },
   { line: '"abc" =~ -i "B"', runs: true },
   { line: "sleep 0", runs: true },
+  { line: 'let d = "src"; ls $d/*.nu', runs: true },
+  { line: 'open --raw src/one.nu | str append "x"', runs: true },
+  { line: 'rg -n "let\\s" src/one.nu', runs: true },
 ];
 
 /** The answer's text, out of the tool result. */
@@ -141,6 +145,28 @@ describe("a repair is a line nu reads", () => {
 
     expect(repair?.line).toContain("err>");
     expect(repair?.line).not.toContain("do -i");
+  }, 60_000);
+
+  it("names the parse fix for a variable path", async () => {
+    const repair = await repairFor(
+      'let d = "src"; ls $d/*.nu',
+      dir,
+      configFor(dir),
+    );
+
+    expect(repair?.kind).toBe("parse");
+    expect(repair?.line).toContain('$"($d)/*.nu"');
+  }, 60_000);
+
+  it("doubles a regex escape nu refuses", async () => {
+    const repair = await repairFor(
+      'rg -n "let\\s" src/one.nu',
+      dir,
+      configFor(dir),
+    );
+
+    expect(repair?.kind).toBe("parse");
+    expect(repair?.line).toContain('"let\\\\s"');
   }, 60_000);
 });
 

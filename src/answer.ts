@@ -190,6 +190,7 @@ export function capCard(text: string) {
  */
 export type Problem =
   | { kind: "bashism"; hint: string; line: string }
+  | { kind: "parse"; hint: string; line: string }
   | { kind: "nu"; thing: string; wanted?: string; at?: string }
   | { kind: "unbound"; name: string; near: readonly string[] }
   | { kind: "missing"; path: string }
@@ -228,6 +229,7 @@ function fields(problem: Problem): Array<string> {
 function namedFields(problem: Problem): Array<string> {
   switch (problem.kind) {
     case "bashism":
+    case "parse":
       return [field("hint", problem.hint), field("line", problem.line)];
     case "nu":
       return [

@@ -1,11 +1,14 @@
+import { astOf, errorSourceSpan, errorText } from "./ast";
 import { protectedRanges } from "./line";
 import { externalsOf, type ScopeEntry, scopeOf } from "./nu";
 
 /**
- * Bash habits nu reads as something else. Each names the fix and returns the
- * line to copy: a model repeats an example and argues with prose.
+ * Bash habits nu reads as something else, and parse fixes for syntax nu
+ * refuses. Each names the fix and returns the line to copy: a model repeats an
+ * example and argues with prose.
  */
 export interface Repair {
+  kind: "bashism" | "parse";
   hints: Array<string>;
   line: string;
 }
@@ -220,6 +223,57 @@ export function programHeads(command: string) {
   }
 
   return heads;
+}
+
+const STR_APPEND = /\bstr\s+append\b/;
+
+/** One `A | str append B` becomes `((A) + B)`, keeping any later stages. */
+function fixAppends(command: string) {
+  const parts = statementsOf(command);
+
+  for (let index = 0; index < parts.length; index += 1) {
+    const part = parts[index];
+
+    if (!part) {
+      continue;
+    }
+
+    const found = STR_APPEND.exec(unquoted(part.text));
+
+    if (!found) {
+      continue;
+    }
+
+    // Walk back to the start of this pipeline: the stages before `str append`
+    // are joined by `|`, while `;`, a newline or a brace opens a new one.
+    let start = index;
+    while (start > 0 && parts[start - 1]?.next === "|") {
+      start -= 1;
+    }
+
+    if (start === index) {
+      continue;
+    }
+
+    const upstream = parts.slice(start, index);
+    const left = upstream
+      .map((piece, position) =>
+        position < upstream.length - 1
+          ? `${piece.text}${piece.next}`
+          : piece.text,
+      )
+      .join("")
+      .trim();
+    const arg = part.text.slice((found.index ?? 0) + found[0].length).trim();
+
+    parts.splice(start, index - start + 1, {
+      text: `((${left}) + ${arg})`,
+      next: part.next,
+    });
+    index = start;
+  }
+
+  return parts.map((part) => `${part.text}${part.next}`).join("");
 }
 
 const HABITS: ReadonlyArray<Habit> = [
@@ -453,6 +507,19 @@ const HABITS: ReadonlyArray<Habit> = [
     },
   },
   {
+    hint: 'Append a string with `+`: `($x + "y")`. `str append` is not in nu 0.117.',
+    holds: (command) => fixAppends(command) !== command,
+    fix: (command) => fixAppends(command),
+  },
+  {
+    hint: "Copy a directory with `--recursive`: `cp` takes no `-R`.",
+    holds: (command) => /(^|[\s;|])cp\s+-R(?=\s|$)/.test(unquoted(command)),
+    fix: (command) =>
+      rewrite(command, (code) =>
+        code.replace(/(^|[\s;|])cp(\s+)-R(?=\s|$)/g, "$1cp$2--recursive"),
+      ),
+  },
+  {
     hint: "Give a duration a unit: `sleep 6sec`.",
     holds: (command) =>
       /(^|[\s;|])sleep\s+\d+(?![\w.])(?=\s*(?:$|[;|)\]}]))/.test(
@@ -485,9 +552,108 @@ export function repairOf(
   }
 
   return {
+    kind: "bashism",
     hints: held.map((habit) => habit.hint),
     line: held.reduce((line, habit) => habit.fix(line, isProgram), command),
   };
+}
+
+/** Rewrite `$d/path` to `$"($d)/path"`, the form nu parses. */
+function fixVariablePaths(command: string) {
+  let changed = false;
+  const line = rewrite(command, (code) =>
+    code.replace(
+      /\$([A-Za-z_]\w*)\/([^\s;|)\]}"']*)/g,
+      (_match, name: string, rest: string) => {
+        changed = true;
+        return `$"($${name})/${rest}"`;
+      },
+    ),
+  );
+
+  return changed ? line : null;
+}
+
+/** Double the backslash nu named in an escape error, until the line parses. */
+async function fixEscapes(command: string, cwd: string) {
+  let line = command;
+
+  for (let step = 0; step < 8; step += 1) {
+    const parsed = await astOf(line, cwd);
+
+    if (!parsed?.error) {
+      return line === command ? null : line;
+    }
+
+    if (!/unrecognized escape sequence/i.test(errorText(parsed.error))) {
+      return null;
+    }
+
+    const span = errorSourceSpan(parsed);
+    if (!span) {
+      return null;
+    }
+
+    const slice = line.slice(span.start, span.end);
+    const found = slice.indexOf("\\");
+
+    if (found === -1) {
+      return null;
+    }
+
+    const at = span.start + found;
+    line = `${line.slice(0, at)}\\${line.slice(at)}`;
+  }
+
+  return null;
+}
+
+/** A parse error nu named, with the line that parses, or null. */
+async function parseRepairFor(
+  command: string,
+  cwd: string,
+): Promise<Repair | null> {
+  const parsed = await astOf(command, cwd);
+
+  if (!parsed?.error) {
+    return null;
+  }
+
+  const message = errorText(parsed.error);
+  const span = errorSourceSpan(parsed);
+  const at = span ? command.slice(span.start, span.end) : "";
+
+  if (/valid variable name/i.test(message) && at.includes("$")) {
+    const fixed = fixVariablePaths(command);
+
+    if (fixed !== null) {
+      const checked = await astOf(fixed, cwd);
+
+      if (checked && !checked.error) {
+        return {
+          kind: "parse",
+          hints: ['Write a path made from a variable as `$"($x)/\u2026"`.'],
+          line: fixed,
+        };
+      }
+    }
+  }
+
+  if (/unrecognized escape sequence/i.test(message)) {
+    const fixed = await fixEscapes(command, cwd);
+
+    if (fixed !== null) {
+      return {
+        kind: "parse",
+        hints: [
+          'Write a regex escape in `"\u2026"` as `\\\\.`, or use single quotes.',
+        ],
+        line: fixed,
+      };
+    }
+  }
+
+  return null;
 }
 
 /**
@@ -502,14 +668,25 @@ export async function repairFor(
 ): Promise<Repair | null> {
   // Whichever branch a habit takes, a habit that holds without the scope holds
   // with it, so this answer decides whether a spawn is worth making.
-  if (repairOf(command) === null) {
-    return null;
+  if (repairOf(command) !== null) {
+    const entries = [
+      ...(await scopeOf(cwd, config)),
+      ...(await externalsOf(programHeads(command), cwd, config)),
+    ];
+    const habit = repairOf(command, entries);
+
+    if (habit) {
+      const parse = await parseRepairFor(habit.line, cwd);
+
+      return parse
+        ? {
+            ...habit,
+            hints: [...habit.hints, ...parse.hints],
+            line: parse.line,
+          }
+        : habit;
+    }
   }
 
-  const entries = [
-    ...(await scopeOf(cwd, config)),
-    ...(await externalsOf(programHeads(command), cwd, config)),
-  ];
-
-  return repairOf(command, entries);
+  return parseRepairFor(command, cwd);
 }
