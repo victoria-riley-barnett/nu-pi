@@ -10,12 +10,12 @@ nu:11  run  pnpm test && pnpm lint
 ```
 Agent generated Bash is annoying to read and reason about, however, LLMs do reasonably well at adjusting their actions when they learn by osmosis in a session.
 
-nu-pi corrects a 'bashism' or a parse refusal as thinly as possible, so your agent writes readable Nu. A tool result comes back as rich nuon, not a wide table.
+nu-pi corrects a 'bashism' (a parse refusal) as thinly as possible, so your agent writes readable Nu. A tool result comes back as a nuon table displayed in Pi alongside a short line summary inferred by nu-pi. Our parsing strategy allows the tool summary and other pi chrome to be generated on demand and stay in Pi, recording only nuon to session transcripts.
 
 Other pi extensions swap the bash tool for Nushell, but not cleanly. nu-pi adds hints, and it answers a shell word with the nu command that does the same work. Your agent writes Nu, and stops translating Bash.
 
 ## Install
-1. You'll need [Nu](https://www.nushell.sh/book/installation.html) and [Pi](https://pi.dev/)
+1. You'll need [Nu](https://www.nushell.sh/book/installation.html) 0.117+ and [Pi](https://pi.dev/)
 2. `pi install npm:nu-pi`
 
 Adds `nu`, but leaves bash in place. To keep only Nushell, change your Pi config:
@@ -25,6 +25,7 @@ Adds `nu`, but leaves bash in place. To keep only Nushell, change your Pi config
 ```
 
 ## Usage
+- `nu` runs a line and shows its value.
 - `nu mode: check` lints a nu command.
 - `nu mode: outline` reads a path as structured rows.
 - `nu mode: describe` inspect types (command, alias, extern) 
