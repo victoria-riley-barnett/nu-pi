@@ -46,17 +46,71 @@ export async function truncateBashToolOutput(
   });
 }
 
-/**
- * A line that outlives this answers `(problem timeout …)` instead of holding
- * the turn. A search over the whole disk is the common case, and a person can
- * still ask for longer on the call.
- */
-export const DEFAULT_TIMEOUT_SECONDS = 120;
-
 const NU_TOOL = "nu";
 
 /** The collapsed row shows this many lines of an answer. */
-const PREVIEW_LINES = 12;
+const PREVIEW_LINES = 24;
+
+interface TimerState {
+  startedAt?: number;
+  endedAt?: number;
+  interval?: ReturnType<typeof setInterval>;
+}
+
+/** Duration as `4.2s` below a minute, then `1m 30s`. */
+function formatDuration(ms: number) {
+  const seconds = ms / 1000;
+  if (seconds < 60) {
+    return `${seconds.toFixed(1)}s`;
+  }
+
+  const total = Math.floor(seconds);
+  return `${Math.floor(total / 60)}m ${total % 60}s`;
+}
+
+/** Elapsed and timeout, while running and once done. */
+function timingText(input: {
+  state: unknown;
+  durationMs?: number;
+  timeout?: number;
+  isPartial: boolean;
+  cancelled?: boolean;
+  timedOut?: boolean;
+  invalidate: () => void;
+}) {
+  const state = input.state as TimerState;
+
+  if (state.startedAt !== undefined && input.isPartial && !state.interval) {
+    state.interval = setInterval(input.invalidate, 1000);
+  }
+
+  if (!input.isPartial) {
+    state.endedAt ??= Date.now();
+    if (state.interval !== undefined) {
+      clearInterval(state.interval);
+      state.interval = undefined;
+    }
+  }
+
+  const elapsed =
+    !input.isPartial && input.durationMs !== undefined
+      ? input.durationMs
+      : state.startedAt !== undefined
+        ? (state.endedAt ?? Date.now()) - state.startedAt
+        : undefined;
+  const elapsedText = elapsed === undefined ? "" : formatDuration(elapsed);
+  const time =
+    elapsedText === ""
+      ? ""
+      : input.cancelled
+        ? `Cancelled after ${elapsedText}`
+        : input.timedOut
+          ? `Timed out after ${elapsedText}`
+          : `${input.isPartial ? "Elapsed" : "Took"} ${elapsedText}`;
+  const limit = input.timeout === undefined ? "" : `timeout ${input.timeout}s`;
+
+  return [time, limit].filter(Boolean).join(" · ");
+}
 
 /** The call as one line: the mode when it is not `run`, then the command. */
 export function callLine(args: { command?: string; mode?: string }) {
@@ -235,22 +289,41 @@ export default function nuBashExtension(pi: ExtensionAPI) {
       timeout: Type.Optional(
         Type.Number({
           description:
-            "Seconds until the call stops. Defaults to 120. Raise it for a longer run.",
+            "Seconds until the call stops. Optional; no default. Must be positive.",
         }),
       ),
     }),
     renderCall(args, theme, context) {
+      const state = context.state as TimerState;
+      if (context.executionStarted && state.startedAt === undefined) {
+        state.startedAt = Date.now();
+        state.endedAt = undefined;
+      }
+
       const text =
         context.lastComponent instanceof NuText
           ? context.lastComponent
           : new NuText();
       const command = String(args.command ?? "").replace(/\s*\n\s*/g, " ; ");
-      const mode = args.mode && args.mode !== "run" ? args.mode : "";
+      const shown =
+        context.expanded || command.length <= 80
+          ? command
+          : `${command.slice(0, 52)} … ${command.slice(-24)}`;
+      const tags: Array<string> = [];
+      if (args.mode && args.mode !== "run") {
+        tags.push(theme.fg("warning", args.mode));
+      }
+      if (args.keep) {
+        tags.push(theme.fg("accent", `keep ${args.keep}`));
+      }
+      if (args.timeout !== undefined) {
+        tags.push(theme.fg("muted", `timeout ${args.timeout}s`));
+      }
       const label = theme.bold(theme.fg("accent", "nu"));
-      const modeText = mode === "" ? "" : `  ${theme.fg("warning", mode)}`;
-      const title = theme.bold(theme.fg("toolTitle", command));
+      const meta = tags.length > 0 ? `  ${tags.join("  ")}` : "";
+      const title = theme.bold(theme.fg("toolTitle", shown));
 
-      text.setText(`${label}${modeText}  ${title}`);
+      text.setText(`${label}${meta}  ${title}`);
 
       return text;
     },
@@ -259,7 +332,14 @@ export default function nuBashExtension(pi: ExtensionAPI) {
         context.lastComponent instanceof Container
           ? context.lastComponent
           : new Container();
-      const details = result.details as { about?: string } | undefined;
+      const details = result.details as
+        | {
+            about?: string;
+            timeout?: number;
+            timedOut?: boolean;
+            cancelled?: boolean;
+          }
+        | undefined;
       const about = details?.about;
       const [, ...rawBody] = textOf(result).split("\n");
       const body = trimEmpty(rawBody);
@@ -282,7 +362,10 @@ export default function nuBashExtension(pi: ExtensionAPI) {
             : painted;
         });
 
-        box.addChild(new NuText(lines.join("\n"), "  "));
+        // A blank line keeps the body apart from the summary above it.
+        const text = about ? `\n${lines.join("\n")}` : lines.join("\n");
+
+        box.addChild(new NuText(text, "  "));
       }
 
       if (shown.length < body.length) {
@@ -291,6 +374,23 @@ export default function nuBashExtension(pi: ExtensionAPI) {
 
         box.addChild(
           new NuText(theme.fg("muted", `… ${rest} more lines, ${hint}`), "  "),
+        );
+      }
+
+      const timing = timingText({
+        state: context.state,
+        durationMs: context.durationMs,
+        timeout: details?.timeout ?? context.args?.timeout,
+        isPartial: options.isPartial,
+        cancelled: details?.cancelled,
+        timedOut: details?.timedOut,
+        invalidate: () => context.invalidate(),
+      });
+
+      if (timing) {
+        const warning = details?.timedOut || details?.cancelled;
+        box.addChild(
+          new NuText(theme.fg(warning ? "warning" : "muted", timing), "  "),
         );
       }
 
@@ -335,7 +435,7 @@ export default function nuBashExtension(pi: ExtensionAPI) {
         session: sessionId(ctx),
         signal,
         onUpdate,
-        timeout: params.timeout ?? DEFAULT_TIMEOUT_SECONDS,
+        timeout: params.timeout,
       });
     },
   });

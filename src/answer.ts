@@ -3,6 +3,10 @@ import { formatSize } from "@earendil-works/pi-coding-agent";
 /** A card over this size keeps its head and its tail instead of all of it. */
 export const CARD_MAX_BYTES = 2 * 1024 * 1024;
 
+/** The answer shown in the transcript stays this small; the card keeps the rest. */
+export const OUTPUT_MAX_BYTES = 16 * 1024;
+export const OUTPUT_MAX_LINES = 200;
+
 /** One answer as it will be read: two ends, and what the caller kept. */
 export type Cut = {
   content: string;

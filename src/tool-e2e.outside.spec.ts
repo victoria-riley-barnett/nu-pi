@@ -96,12 +96,8 @@ describe("nushell tool calls", () => {
     const result = await run("ls | select name type size | first 3");
     const about = (result.details as { about?: string }).about ?? "";
 
-    expect(about).toContain(
-      "List the filenames, sizes, and modification times of items in a directory.",
-    );
-    expect(about).toContain(
-      "Select only these columns or rows from the input.",
-    );
+    expect(about).toContain("List the filenames.");
+    expect(about).toContain("Select only these columns.");
     expect(about).toContain("Return only the first several rows of the input.");
     expect(about).not.toContain("Opposite of");
   }, 30_000);
@@ -110,10 +106,10 @@ describe("nushell tool calls", () => {
     const result = await run("let n = (ls | length); $n | first 2");
     const about = (result.details as { about?: string }).about ?? "";
     const order = [
-      "Create a variable and give it a value.",
-      "List the filenames, sizes, and modification times of items in a directory.",
+      "Create a variable.",
+      "List the filenames.",
       "Count the number of items",
-      "Return only the first several rows of the input.",
+      "Return only the first several rows",
     ].map((sentence) => about.indexOf(sentence));
 
     expect(order.every((at) => at !== -1)).toBe(true);
@@ -191,6 +187,7 @@ describe("nushell tool calls", () => {
 
     expect(text).toContain("(problem truncated");
     expect(id).toBeTruthy();
+    expect((result.details as Record<string, unknown>).output).toBeUndefined();
 
     const card = await readFile(
       join(sessionDir, "cards", `${id}.txt`),

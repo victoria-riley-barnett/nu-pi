@@ -241,12 +241,47 @@ export async function scopeOf(cwd: string, config: string) {
   }
 }
 
-/** One sentence from nu's description, as written. */
+/** Short summaries: one sentence stays near 60 chars, the whole about near 120. */
+const SENTENCE_MAX = 60;
+const ABOUT_MAX = 120;
+
+/** Cut at a word near `max`, so a summary never spills past its room. */
+function capText(text: string, max: number) {
+  if (text.length <= max) {
+    return text;
+  }
+
+  const cut = text.slice(0, max);
+  const space = cut.lastIndexOf(" ");
+
+  const head = (space > 0 ? cut.slice(0, space) : cut)
+    .trimEnd()
+    .replace(/[.]+$/, "");
+
+  return `${head} …`;
+}
+
+/** One short sentence from nu's description. */
 function firstSentence(text: string) {
   const trimmed = text.trim();
   const end = trimmed.search(/[.!?](?:\s|$)/);
 
-  return end === -1 ? trimmed : trimmed.slice(0, end + 1).trim();
+  return capText(
+    end === -1 ? trimmed : trimmed.slice(0, end + 1).trim(),
+    SENTENCE_MAX,
+  );
+}
+
+/** One step shorter: keep the clause before a comma or joining word. */
+function condense(text: string) {
+  const at = text.search(/,\s|\s(?:and|or|but|if|when|that|which)\s/i);
+  if (at === -1) {
+    return text;
+  }
+
+  const head = text.slice(0, at).replace(/[.…\s]+$/, "");
+
+  return head.split(" ").length < 2 ? text : `${head}.`;
 }
 
 /** A form's Nu description, with the projected forms nested inside it. */
@@ -286,7 +321,18 @@ function shortView(projections: readonly Projection[]) {
 
   walk(projections);
 
-  return sentences.join(" ");
+  const joined = () => sentences.join(" ");
+  while (joined().length > ABOUT_MAX) {
+    const shorter = sentences.map(condense);
+
+    if (shorter.every((sentence, index) => sentence === sentences[index])) {
+      break;
+    }
+
+    sentences.splice(0, sentences.length, ...shorter);
+  }
+
+  return capText(joined(), ABOUT_MAX);
 }
 
 /**

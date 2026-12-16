@@ -41,6 +41,50 @@ describe("nu tool timeout", () => {
     await rm(sessionDir, { recursive: true, force: true });
   });
 
+  it("runs without a timeout when the call sets none", async () => {
+    if (!nuTool) {
+      throw new Error("nu tool was not registered");
+    }
+
+    const result = await nuTool.execute(
+      "no-timeout",
+      { command: "1 + 1" },
+      undefined,
+      undefined,
+      {
+        cwd: sessionDir,
+        sessionManager: { getSessionDir: () => sessionDir },
+      } as unknown as ExtensionToolContext,
+    );
+
+    expect((result.details as { timeout?: number }).timeout).toBeUndefined();
+    expect(result.isError).toBe(false);
+  }, 30_000);
+
+  it("refuses a timeout that is not positive", async () => {
+    if (!nuTool) {
+      throw new Error("nu tool was not registered");
+    }
+
+    const result = await nuTool.execute(
+      "bad-timeout",
+      { command: "1 + 1", timeout: 0 },
+      undefined,
+      undefined,
+      {
+        cwd: sessionDir,
+        sessionManager: { getSessionDir: () => sessionDir },
+      } as unknown as ExtensionToolContext,
+    );
+    const said = result.content
+      .map((part) => (part.type === "text" ? part.text : ""))
+      .join("\n");
+
+    expect(result.isError).toBe(true);
+    expect(said).toContain("(problem usage");
+    expect(said).toContain("2147483");
+  }, 30_000);
+
   it("stops a real nu at the timeout and says the line timed out", async () => {
     if (!nuTool) {
       throw new Error("nu tool was not registered");

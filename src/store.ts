@@ -11,13 +11,15 @@ import {
 import { mkdir, readdir, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
-import {
-  DEFAULT_MAX_BYTES,
-  DEFAULT_MAX_LINES,
-  formatSize,
-} from "@earendil-works/pi-coding-agent";
+import { formatSize } from "@earendil-works/pi-coding-agent";
 
-import { capCard, keepBothEnds, type Problem } from "./answer";
+import {
+  capCard,
+  keepBothEnds,
+  OUTPUT_MAX_BYTES,
+  OUTPUT_MAX_LINES,
+  type Problem,
+} from "./answer";
 
 export type ToolMode = "run" | "check" | "outline" | "describe" | "keep";
 export type Author = "person" | "agent";
@@ -442,8 +444,8 @@ export class Cards {
   }> {
     const card = await this.save(options.name, output);
     const cut = keepBothEnds(output, {
-      maxBytes: DEFAULT_MAX_BYTES,
-      maxLines: DEFAULT_MAX_LINES,
+      maxBytes: OUTPUT_MAX_BYTES,
+      maxLines: OUTPUT_MAX_LINES,
       id: options.name,
     });
 

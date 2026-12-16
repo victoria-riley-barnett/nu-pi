@@ -581,6 +581,25 @@ export async function runCall(options: {
     });
   }
 
+  const limit = options.timeout;
+  if (
+    limit !== undefined &&
+    (!Number.isFinite(limit) || limit <= 0 || limit > 2_147_483)
+  ) {
+    return reply({
+      id,
+      mode: "run",
+      text,
+      body: [
+        formatProblem({
+          kind: "usage",
+          message: "A timeout must be 1 to 2147483 seconds.",
+        }),
+      ],
+      isError: true,
+    });
+  }
+
   const repair = await repairFor(text, cwd, config);
 
   if (repair) {
@@ -758,8 +777,10 @@ export async function runCall(options: {
         cwd,
         exitCode: result.exitCode,
         killed: result.cancelled,
+        ...(timedOut ? { timedOut } : {}),
+        ...(result.cancelled && !timedOut ? { cancelled: true } : {}),
+        ...(options.timeout === undefined ? {} : { timeout: options.timeout }),
         truncated: kept.truncated,
-        output: body.join("\n"),
         jet: expanded?.jet.name,
         ...(about ? { about } : {}),
       },
