@@ -1,6 +1,6 @@
 {
   "name": "nu-pi",
-  "version": "2.1.3",
+  "version": "2.2.0",
   "description": "Nushell for pi.",
   "license": "MIT",
   "type": "module",
