@@ -36,4 +36,4 @@ Adds `nu`, but leaves bash in place. To keep only Nushell, change your Pi config
 - This release still reads `PI_NU_USER_CONFIG`.
 
 ## Credits
-Credit to Shelton louis [@louiss0](https://github.com/louiss0) for [Pi bash tooljack-nu](https://pi.dev/packages/@code-fixer-23/pi-bash-tooljack-nu), my addition is mostly realizing we don't even need to lie about Bash for passable LLM scripts.
+Credit to Shelton louis [@louiss0](https://github.com/louiss0) for [Pi bash tooljack-nu](https://pi.dev/packages/@code-fixer-23/pi-bash-tooljack-nu), my addition is mostly realizing we don't even need to lie about Bash for passable LLM scripts and extending Nu's parsing into Pi.
