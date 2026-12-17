@@ -143,6 +143,25 @@ describe("nushell tool calls", () => {
     expect(hits).toHaveLength(1);
   }, 30_000);
 
+  it("keeps whole sentences when the about is full", async () => {
+    const result = await run(
+      "let a = (ls | select name); $a | first 1 | to md",
+    );
+    const about = (result.details as { about?: string }).about ?? "";
+
+    expect(about.length).toBeLessThanOrEqual(120);
+    expect(about.endsWith(".")).toBe(true);
+    expect(about).not.toContain("…");
+  }, 30_000);
+
+  it("drops a parenthetical aside from a description", async () => {
+    const result = await run('ansi gradient "red" "blue"');
+    const about = (result.details as { about?: string }).about ?? "";
+
+    expect(about).toContain("Add a color gradient to the given string.");
+    expect(about).not.toContain("ANSI color codes");
+  }, 30_000);
+
   it("keeps a program's first line in the answer, not the whole of it", async () => {
     const result = await run("let a = 1\n$a + 1");
 

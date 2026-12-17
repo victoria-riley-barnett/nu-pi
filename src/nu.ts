@@ -262,27 +262,151 @@ function capText(text: string, max: number) {
   return `${head} …`;
 }
 
-/** One short sentence from nu's description. */
-function firstSentence(text: string) {
-  const trimmed = text.trim();
-  const end = trimmed.search(/[.!?](?:\s|$)/);
+/** Drop parenthetical and bracketed asides, but keep backticked names intact. */
+function withoutAsides(text: string) {
+  let kept = "";
+  let depth = 0;
+  let quoted = false;
 
-  return capText(
-    end === -1 ? trimmed : trimmed.slice(0, end + 1).trim(),
-    SENTENCE_MAX,
-  );
+  for (const char of text) {
+    if (char === "`") {
+      quoted = !quoted;
+      if (depth === 0) {
+        kept += char;
+      }
+      continue;
+    }
+
+    if (!quoted && (char === "(" || char === "[")) {
+      depth += 1;
+      continue;
+    }
+
+    if (!quoted && (char === ")" || char === "]")) {
+      depth = Math.max(0, depth - 1);
+      continue;
+    }
+
+    if (depth === 0) {
+      kept += char;
+    }
+  }
+
+  return kept
+    .replace(/\s+([,.;:!?])/g, "$1")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
+/** Split nu's prose at sentence ends, not at abbreviations or quoted names. */
+function sentencesOf(text: string) {
+  const clean = withoutAsides(text);
+  const sentences: Array<string> = [];
+  let current = "";
+  let quoted = false;
+
+  for (let index = 0; index < clean.length; index += 1) {
+    const char = clean[index] ?? "";
+    current += char;
+
+    if (char === "`") {
+      quoted = !quoted;
+      continue;
+    }
+
+    if (quoted || !/[.!?]/.test(char)) {
+      continue;
+    }
+
+    const next = clean[index + 1];
+    if (next !== undefined && !/\s/.test(next)) {
+      continue;
+    }
+
+    const before = current.slice(0, -1);
+    const abbreviation =
+      /(?:^|[\s(])(?:[A-Za-z]\.)+[A-Za-z]?$/.test(before) ||
+      /(?:^|\s)(?:etc|vs)$/i.test(before);
+
+    if (abbreviation) {
+      continue;
+    }
+
+    const sentence = current.trim();
+    if (sentence !== "") {
+      sentences.push(sentence);
+    }
+    current = "";
+  }
+
+  const tail = current.trim();
+  if (tail !== "") {
+    sentences.push(tail);
+  }
+
+  return sentences;
+}
+
+/** Relational notes say nothing about what the command does. */
+function isAsideNote(sentence: string) {
+  return /^(?:counterpart|opposite|alias|see also)\b/i.test(sentence);
 }
 
 /** One step shorter: keep the clause before a comma or joining word. */
 function condense(text: string) {
-  const at = text.search(/,\s|\s(?:and|or|but|if|when|that|which)\s/i);
-  if (at === -1) {
+  const clean = withoutAsides(text);
+  const cutPattern = /,\s|\s(?:and|or|but|if|when|that|which|while)\s/i;
+  let offset = 0;
+
+  while (offset < clean.length) {
+    const rest = clean.slice(offset);
+    const found = rest.search(cutPattern);
+    if (found === -1) {
+      return clean;
+    }
+
+    const at = offset + found;
+    const head = clean.slice(0, at).replace(/[.…\s]+$/, "");
+
+    if (head.split(/\s+/).filter(Boolean).length >= 2) {
+      return `${head}.`;
+    }
+
+    offset = at + 1;
+  }
+
+  return clean;
+}
+
+/**
+ * One step shorter again: drop a trailing modifier phrase when the head
+ * already says enough. A short head keeps the whole sentence.
+ */
+function trimTrailingPhrase(text: string) {
+  const pattern = /\s(?:in|into|from|for|with|using|by|on|at)\s/gi;
+  let last = -1;
+
+  for (const match of text.matchAll(pattern)) {
+    last = match.index ?? -1;
+  }
+
+  if (last === -1) {
     return text;
   }
 
-  const head = text.slice(0, at).replace(/[.…\s]+$/, "");
+  const head = text.slice(0, last).replace(/[.…\s]+$/, "");
+  const words = head.split(/\s+/).filter(Boolean).length;
 
-  return head.split(" ").length < 2 ? text : `${head}.`;
+  return words >= 4 ? `${head}.` : text;
+}
+
+/** One short sentence from nu's description. */
+function firstSentence(text: string) {
+  const sentences = sentencesOf(text);
+  const sentence =
+    sentences.find((entry) => !isAsideNote(entry)) ?? sentences[0] ?? "";
+
+  return capText(condense(sentence), SENTENCE_MAX);
 }
 
 /** A form's Nu description, with the projected forms nested inside it. */
@@ -324,7 +448,7 @@ function shortView(projections: readonly Projection[]) {
 
   const joined = () => sentences.join(" ");
   while (joined().length > ABOUT_MAX) {
-    const shorter = sentences.map(condense);
+    const shorter = sentences.map(trimTrailingPhrase);
 
     if (shorter.every((sentence, index) => sentence === sentences[index])) {
       break;
@@ -333,7 +457,23 @@ function shortView(projections: readonly Projection[]) {
     sentences.splice(0, sentences.length, ...shorter);
   }
 
-  return capText(joined(), ABOUT_MAX);
+  // Keep whole sentences that fit, so the view never ends in a cut fragment.
+  const kept: Array<string> = [];
+  let length = 0;
+
+  for (const sentence of sentences) {
+    const extra = sentence.length + (kept.length > 0 ? 1 : 0);
+    if (length + extra > ABOUT_MAX) {
+      break;
+    }
+
+    kept.push(sentence);
+    length += extra;
+  }
+
+  return kept.length > 0
+    ? kept.join(" ")
+    : capText(sentences[0] ?? "", ABOUT_MAX);
 }
 
 /**
