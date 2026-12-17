@@ -1,11 +1,10 @@
 import { mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { basename, join } from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 import { formatProblem, nearLine, type Problem } from "./answer";
 import { repairFor } from "./habits";
-import { checkLine, formatCheck } from "./line";
 import {
   aboutOf,
   describedAnything,
@@ -23,7 +22,6 @@ import {
   searchName,
   usageLine,
 } from "./nu";
-import { formatOutline, outlineOf } from "./outline";
 import { type BashToolUpdate, digest, NuProcess } from "./process";
 import {
   CARD_FOLDER,
@@ -32,7 +30,6 @@ import {
   expandJet,
   type Journal,
   type JournalRow,
-  jetNameProblem,
   jetNames,
   keepValues,
   type ToolMode,
@@ -125,6 +122,56 @@ interface ToolReply {
   isError: boolean;
 }
 
+export interface Call {
+  mode: ToolMode;
+  text: string;
+  keepName?: string;
+  timeout?: number;
+}
+
+/** The leading words that name a mode, and the line left after them. */
+const MODE_HEAD = /^(check|outline|describe|keep)(?:\s+([\s\S]*))?$/;
+/** A leading timeout directive: seconds before the rest runs. */
+const TIMEOUT_HEAD =
+  /^timeout\s+(-?(?:\d+(?:\.\d+)?|\.\d+))(?:s|sec)?(?:\s+([\s\S]*))?$/;
+
+/** A command line as one call: its mode, target, jet name, and timeout. */
+export function parseCall(command: string): Call {
+  const raw = command.trim();
+  const timeout = raw.match(TIMEOUT_HEAD);
+  const rest = timeout ? (timeout[2] ?? "").trim() : raw;
+  const seconds = timeout ? Number(timeout[1]) : undefined;
+  const mode = rest.match(MODE_HEAD);
+
+  if (!mode) {
+    return {
+      mode: "run",
+      text: rest,
+      ...(seconds === undefined ? {} : { timeout: seconds }),
+    };
+  }
+
+  const word = mode[1] as "check" | "outline" | "describe" | "keep";
+  const body = (mode[2] ?? "").trim();
+
+  if (word === "keep") {
+    const named = body.match(/^(\S+)(?:\s+([\s\S]*))?$/);
+
+    return {
+      mode: "keep",
+      keepName: named?.[1] ?? "",
+      text: (named?.[2] ?? "").trim(),
+      ...(seconds === undefined ? {} : { timeout: seconds }),
+    };
+  }
+
+  return {
+    mode: word,
+    text: body,
+    ...(seconds === undefined ? {} : { timeout: seconds }),
+  };
+}
+
 /**
  * The call as the answer names it: the first line, cut, so a long program does
  * not come back in the answer it produced. The journal keeps the whole of it.
@@ -208,72 +255,6 @@ function unboundIn(output: string, entries: readonly ScopeEntry[]) {
   return problem;
 }
 
-export function keepCall(
-  journal: Journal,
-  call: { id: number; name: string; text: string; cwd: string },
-): ToolReply {
-  const problem = jetNameProblem(call.name);
-
-  if (problem) {
-    return reply({
-      id: call.id,
-      mode: "keep",
-      text: call.name,
-      body: [formatProblem({ kind: "usage", message: problem })],
-      isError: true,
-    });
-  }
-
-  if (!call.text) {
-    return reply({
-      id: call.id,
-      mode: "keep",
-      text: call.name,
-      body: [
-        formatProblem({
-          kind: "usage",
-          message: "A jet needs a line to keep.",
-        }),
-      ],
-      isError: true,
-    });
-  }
-
-  const jet = {
-    name: call.name,
-    at: Date.now(),
-    by: "agent" as const,
-    cwd: call.cwd,
-    text: call.text,
-  };
-
-  try {
-    journal.keep(jet);
-  } catch {
-    return reply({
-      id: call.id,
-      mode: "keep",
-      text: call.text,
-      body: [
-        formatProblem({
-          kind: "usage",
-          message: `The jet file did not save ${call.name}.`,
-        }),
-      ],
-      isError: true,
-    });
-  }
-
-  return reply({
-    id: call.id,
-    mode: "keep",
-    text: call.text,
-    body: [`(jet ${call.name} (line ${JSON.stringify(call.text)}))`],
-    isError: false,
-    details: { jet },
-  });
-}
-
 /**
  * A mode's target: the words after the mode's own name, when a call names the
  * mode twice. Only the mode in use loses its word, so a folder called `run` or
@@ -289,49 +270,6 @@ function targetOf(mode: "outline" | "describe", text: string) {
 /** The path an outline reads, with a repeated `outline` word dropped. */
 export function outlineTarget(text: string) {
   return targetOf("outline", text);
-}
-
-export function outlineCall(
-  journal: Journal,
-  call: { id: number; text: string; cwd: string },
-): ToolReply {
-  const target = outlineTarget(call.text) || ".";
-  const path = resolve(call.cwd, target);
-
-  record(journal, {
-    id: call.id,
-    at: Date.now(),
-    by: "agent",
-    mode: "outline",
-    chat: journal.chat,
-    cwd: call.cwd,
-    text: target,
-    state: "ran",
-    exit: 0,
-    // No card file backs this row, so there is nothing to link.
-    out: null,
-  });
-
-  try {
-    const outline = outlineOf(path);
-
-    return reply({
-      id: call.id,
-      mode: "outline",
-      text: target,
-      body: [formatOutline(outline)],
-      isError: false,
-      details: { path, rows: outline.rows.length, total: outline.total },
-    });
-  } catch {
-    return reply({
-      id: call.id,
-      mode: "outline",
-      text: target,
-      body: [formatProblem({ kind: "missing", path: target })],
-      isError: true,
-    });
-  }
 }
 
 /**
@@ -446,115 +384,6 @@ export async function describeCall(
   return answer([formatProblem(problem), nearLine(problem)]);
 }
 
-export async function checkCall(
-  journal: Journal,
-  call: { id: number; text: string; cwd: string; dir: string; config: string },
-): Promise<ToolReply> {
-  if (!call.text) {
-    return reply({
-      id: call.id,
-      mode: "check",
-      text: "…",
-      body: [
-        formatProblem({ kind: "usage", message: "A check needs a line." }),
-      ],
-      isError: true,
-    });
-  }
-
-  // A check runs nothing, so a bash habit is the whole answer: the refusal a
-  // run gives, with the line to copy, and no parse behind it. The scope decides
-  // a bare program, so `rg` reads as a program and `ls` does not.
-  const repair = await repairFor(call.text, call.cwd, call.config);
-
-  if (repair) {
-    record(journal, {
-      id: call.id,
-      at: Date.now(),
-      by: "agent",
-      mode: "check",
-      chat: journal.chat,
-      cwd: call.cwd,
-      text: call.text,
-      // The line ran nothing: it waits for one that nu can read.
-      state: "waits",
-      waits: repair.kind,
-      // No card file backs this row, so there is nothing to link.
-      out: null,
-    });
-
-    return reply({
-      id: call.id,
-      mode: "check",
-      text: call.text,
-      body: [
-        formatProblem({
-          kind: repair.kind,
-          hint: repair.hints.join(" "),
-          line: repair.line,
-        }),
-      ],
-      isError: true,
-      details: {
-        refusal: repair.kind,
-        about: await aboutFor(call.text, call.cwd, call.config),
-      },
-    });
-  }
-
-  const check = await checkLine(call.text, {
-    cwd: call.cwd,
-    config: call.config,
-    dir: call.dir,
-    name: String(call.id),
-  });
-
-  const body = [formatCheck(check)];
-  const first = check.diagnostics.find(
-    (entry) => entry.severity.toLowerCase() === "error",
-  );
-
-  if (first) {
-    body.push(
-      formatProblem({
-        kind: "nu",
-        thing: first.message,
-        at: String(first.line),
-      }),
-    );
-  }
-
-  record(journal, {
-    id: call.id,
-    at: Date.now(),
-    by: "agent",
-    mode: "check",
-    chat: journal.chat,
-    cwd: call.cwd,
-    text: call.text,
-    state: "ran",
-    exit: first ? 1 : 0,
-    // No card file backs this row, so there is nothing to link.
-    out: null,
-  });
-
-  const about = await aboutFor(call.text, call.cwd, call.config);
-
-  return reply({
-    id: call.id,
-    mode: "check",
-    text: call.text,
-    body,
-    isError: Boolean(first),
-    details: {
-      statements: check.term.length,
-      writes: check.writes,
-      paths: check.paths,
-      ...(about ? { about } : {}),
-    },
-  });
-}
-
 export async function runCall(options: {
   journal: Journal;
   id: number;
@@ -568,15 +397,27 @@ export async function runCall(options: {
   signal?: AbortSignal;
   onUpdate?: (update: BashToolUpdate) => void;
   timeout?: number;
+  /** The call row and journal name a mode and line of their own. */
+  label?: { mode: ToolMode; text: string };
+  /** The line a habit check reads, when the command wraps another line. */
+  repairText?: string;
 }): Promise<ToolReply> {
   const { journal, id, text, cwd, dir, config, session } = options;
+  const mode = options.label?.mode ?? "run";
+  const shownText = options.label?.text ?? text;
+  const repairText = options.repairText ?? text;
 
   if (!text) {
     return reply({
       id,
-      mode: "run",
-      text: "…",
-      body: [formatProblem({ kind: "usage", message: "A call needs a line." })],
+      mode,
+      text: shownText || "…",
+      body: [
+        formatProblem({
+          kind: "usage",
+          message: "A call needs a line. `describe` lists modes.",
+        }),
+      ],
       isError: true,
     });
   }
@@ -588,8 +429,8 @@ export async function runCall(options: {
   ) {
     return reply({
       id,
-      mode: "run",
-      text,
+      mode,
+      text: shownText,
       body: [
         formatProblem({
           kind: "usage",
@@ -600,17 +441,17 @@ export async function runCall(options: {
     });
   }
 
-  const repair = await repairFor(text, cwd, config);
+  const repair = await repairFor(repairText, cwd, config);
 
   if (repair) {
     record(journal, {
       id,
       at: Date.now(),
       by: "agent",
-      mode: "run",
+      mode,
       chat: journal.chat,
       cwd,
-      text,
+      text: shownText,
       // The line ran nothing: it waits for one that nu can read.
       state: "waits",
       waits: repair.kind,
@@ -620,8 +461,8 @@ export async function runCall(options: {
 
     return reply({
       id,
-      mode: "run",
-      text,
+      mode,
+      text: shownText,
       body: [
         formatProblem({
           kind: repair.kind,
@@ -632,7 +473,7 @@ export async function runCall(options: {
       isError: true,
       details: {
         refusal: repair.kind,
-        about: await aboutFor(text, cwd, config),
+        about: await aboutFor(repairText, cwd, config),
       },
     });
   }
@@ -643,6 +484,7 @@ export async function runCall(options: {
     config,
     cwdStatePath: options.cwdStatePath,
     cards: join(dir, CARD_FOLDER),
+    jets: journal.jetsPath,
   });
   const cards = new Cards(dir);
 
@@ -752,10 +594,10 @@ export async function runCall(options: {
       id,
       at: Date.now(),
       by: "agent",
-      mode: "run",
+      mode,
       chat: journal.chat,
       cwd,
-      text: command,
+      text: options.label ? shownText : command,
       state: "ran",
       exit: result.exitCode,
       digest: digestOf(result.output),
@@ -769,8 +611,8 @@ export async function runCall(options: {
 
     return reply({
       id,
-      mode: "run",
-      text,
+      mode,
+      text: shownText,
       body,
       isError: result.exitCode !== 0 || result.cancelled,
       details: {

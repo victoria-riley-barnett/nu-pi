@@ -68,7 +68,7 @@ describe("nu tool timeout", () => {
 
     const result = await nuTool.execute(
       "bad-timeout",
-      { command: "1 + 1", timeout: 0 },
+      { command: "timeout 0s 1 + 1" },
       undefined,
       undefined,
       {
@@ -93,7 +93,7 @@ describe("nu tool timeout", () => {
     const started = Date.now();
     const result = await nuTool.execute(
       "timeout-check",
-      { command: "sleep 30sec", timeout: 1 },
+      { command: "timeout 1s sleep 30sec" },
       undefined,
       undefined,
       {

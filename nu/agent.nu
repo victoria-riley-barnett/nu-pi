@@ -6,6 +6,11 @@ $env.config.table.mode = "none"
 $env.config.footer_mode = "never"
 $env.config.show_banner = false
 
+use lib-outline.nu *
+use lib-check.nu *
+use lib-keep.nu *
+use lib-timeout.nu *
+
 # The bytes a lone hex literal stands for, or null. `first` slices an external's
 # byte stream into bytes, and `to nuon` writes those bytes as `0x[…]`.
 def __hex_bytes [text: string] {

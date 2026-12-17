@@ -13,6 +13,7 @@ export interface ScopeEntry {
   name: string;
   kind: ScopeKind;
   description?: string;
+  type?: string;
 }
 
 const CACHE_MS = 30_000;
@@ -31,7 +32,7 @@ function cacheKey(...parts: readonly string[]) {
 }
 
 /** The names in scope where a call runs: commands, aliases, variables. */
-export const SCOPE_SCRIPT = `[(scope commands | each {|c| {name: $c.name, kind: "command", description: $c.description}})
+export const SCOPE_SCRIPT = `[(scope commands | each {|c| {name: $c.name, kind: "command", description: $c.description, type: $c.type}})
  (scope aliases | each {|a| {name: $a.name, kind: "alias"}})
  (scope variables | each {|v| {name: $v.name, kind: "variable"}})]
 | flatten
@@ -685,11 +686,18 @@ export function formatScope(
     jets.length > 0 ? `jets: ${jets.join(", ")}` : "no jets",
   ].join(" · ");
 
-  const rows = entries
+  const shown = entries
+    .filter((entry) => !entry.name.startsWith("__"))
+    .sort((left, right) => {
+      const leftRank = left.type === "custom" ? 0 : 1;
+      const rightRank = right.type === "custom" ? 0 : 1;
+      return leftRank - rightRank || left.name.localeCompare(right.name);
+    });
+  const rows = shown
     .slice(0, limit)
     .map((entry) => `${entry.name.padEnd(24)} ${entry.kind}`);
 
-  const hidden = Math.max(0, entries.length - rows.length);
+  const hidden = Math.max(0, shown.length - rows.length);
   const tail =
     hidden > 0 ? [`… ${hidden} more. \`describe <name>\` reads one.`] : [];
 

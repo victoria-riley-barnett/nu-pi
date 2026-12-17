@@ -4,8 +4,8 @@ import { formatSize } from "@earendil-works/pi-coding-agent";
 export const CARD_MAX_BYTES = 2 * 1024 * 1024;
 
 /** The answer shown in the transcript stays this small; the card keeps the rest. */
-export const OUTPUT_MAX_BYTES = 16 * 1024;
-export const OUTPUT_MAX_LINES = 200;
+export const OUTPUT_MAX_BYTES = 4 * 1024;
+export const OUTPUT_MAX_LINES = 60;
 
 /** One answer as it will be read: two ends, and what the caller kept. */
 export type Cut = {
@@ -205,13 +205,25 @@ export type Problem =
   | { kind: "truncated"; path: string; lines: string; bytes: string }
   | { kind: "exit"; code: number; wanted?: string };
 
+/** One problem field value longer than this keeps its two ends. */
+const FIELD_MAX = 160;
+const FIELD_HEAD = 110;
+const FIELD_TAIL = 44;
+
+/** Long field values keep their head and tail, so one huge line stays small. */
+function clipField(text: string) {
+  return text.length > FIELD_MAX
+    ? `${text.slice(0, FIELD_HEAD)} … ${text.slice(-FIELD_TAIL)}`
+    : text;
+}
+
 /**
  * A quoted string. `JSON.stringify` answers undefined for a value the run never
  * gave, and a template would write the word `undefined`; null keeps the field
  * out of the answer instead.
  */
 function quote(text: unknown) {
-  return typeof text === "string" ? JSON.stringify(text) : null;
+  return typeof text === "string" ? JSON.stringify(clipField(text)) : null;
 }
 
 /** One `(name "value")` field, or nothing when there is no string to name. */

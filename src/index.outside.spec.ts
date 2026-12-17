@@ -105,10 +105,10 @@ describe("a run call", () => {
     await rm(sessionDir, { recursive: true, force: true });
   });
 
-  function run(command: string, extra: { mode?: string } = {}) {
+  function run(command: string) {
     return tool.execute(
       "spec",
-      { command, ...extra } as Parameters<RegisteredTool["execute"]>[1],
+      { command } as Parameters<RegisteredTool["execute"]>[1],
       undefined,
       undefined,
       {
@@ -171,7 +171,7 @@ describe("a run call", () => {
     await mkdir(join(sessionDir, "src"), { recursive: true });
     await writeFile(join(sessionDir, "src", "one.nu"), "let a = 1\n");
 
-    const text = textOf(await run("outline src", { mode: "outline" }));
+    const text = textOf(await run("outline src"));
 
     expect(text).not.toContain("(problem missing");
     expect(text).toContain("one.nu");
@@ -216,7 +216,7 @@ describe("a run call", () => {
   it("answers a bash habit under check, and records the row as waiting", async () => {
     // A check runs nothing, so the refusal is the whole answer: the same one a
     // run gives, with the line to copy.
-    const result = await run("pnpm test && pnpm lint", { mode: "check" });
+    const result = await run("check pnpm test && pnpm lint");
 
     expect(result.isError).toBe(true);
     expect(answerOf(result)).toContain("(problem bashism");

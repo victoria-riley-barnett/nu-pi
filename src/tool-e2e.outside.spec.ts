@@ -58,14 +58,10 @@ describe("nushell tool calls", () => {
     return textOf(result).split("\n").slice(1).join("\n");
   }
 
-  function run(
-    command: string,
-    extra: { mode?: string; keep?: string } = {},
-    cwd = sessionDir,
-  ) {
+  function run(command: string, cwd = sessionDir) {
     return tool.execute(
       "spec",
-      { command, ...extra } as Parameters<RegisteredTool["execute"]>[1],
+      { command } as Parameters<RegisteredTool["execute"]>[1],
       undefined,
       undefined,
       {
@@ -90,6 +86,19 @@ describe("nushell tool calls", () => {
     const result = await run("let a = 1\n$a + 1");
 
     expect(answerOf(result)).toBe("2");
+  }, 30_000);
+
+  it("renders a for loop body's value", async () => {
+    await mkdir(join(sessionDir, "notes"), { recursive: true });
+    await writeFile(join(sessionDir, "notes", "a.md"), "# A");
+
+    const result = await run(
+      'for p in ["notes"] { print $"--- ($p)"; ls $p | to md }',
+    );
+    const answer = answerOf(result);
+
+    expect(answer).toContain("--- notes");
+    expect(answer).toContain("a.md");
   }, 30_000);
 
   it("names what each combiner does, one sentence each", async () => {
@@ -261,23 +270,23 @@ describe("nushell tool calls", () => {
     const file = join(sessionDir, "keep.txt");
     await writeFile(file, "here");
 
-    const result = await run(`rm ${file}`, { mode: "check" });
+    const result = await run(`check rm ${file}`);
 
     expect(textOf(result)).toMatch(/^nu:1 {2}check {2}/);
-    expect(answerOf(result)).toContain("1 statement");
+    expect(answerOf(result)).toContain("count: 1");
     expect(answerOf(result)).toContain(`rm ${file}`);
     await expect(readFile(file, "utf-8")).resolves.toBe("here");
   }, 30_000);
 
   it("answers a name from the scope it would run in", async () => {
-    const result = await run("open", { mode: "describe" });
+    const result = await run("describe open");
 
     expect(answerOf(result)).toContain('(name "open")');
     expect(answerOf(result)).toContain("(command open");
   }, 30_000);
 
   it("answers a wrong name with its neighbours, and not as an error", async () => {
-    const result = await run("opne", { mode: "describe" });
+    const result = await run("describe opne");
 
     expect(result.isError).toBe(false);
     expect(answerOf(result)).toContain("(problem unbound");
@@ -285,7 +294,7 @@ describe("nushell tool calls", () => {
   }, 30_000);
 
   it("answers a name with its signature, an example, and the page to read next", async () => {
-    const result = await run("sort-by", { mode: "describe" });
+    const result = await run("describe sort-by");
     const answer = answerOf(result);
 
     expect(answer).toContain("(sig ");
@@ -296,7 +305,7 @@ describe("nushell tool calls", () => {
   }, 30_000);
 
   it("answers a program that is not in the scope by where it sits", async () => {
-    const result = await run("nu", { mode: "describe" });
+    const result = await run("describe nu");
     const answer = answerOf(result);
 
     expect(answer).toContain("(external nu (at ");
@@ -304,7 +313,7 @@ describe("nushell tool calls", () => {
   }, 60_000);
 
   it("answers a word with the names that mention it", async () => {
-    const result = await run("closure", { mode: "describe" });
+    const result = await run("describe closure");
     const answer = answerOf(result);
 
     expect(answer).toContain('(describe "closure")');
@@ -321,19 +330,39 @@ describe("nushell tool calls", () => {
     expect(answer).toContain("--reverse");
   }, 30_000);
 
+  it("lists the tool's own commands through describe", async () => {
+    const result = await run("describe");
+    const answer = answerOf(result);
+
+    expect(result.isError).toBe(false);
+    expect(answer).toContain("outline");
+    expect(answer).toContain("check");
+    expect(answer).toContain("keep");
+  }, 30_000);
+
+  it("describes one tool command like any Nu name", async () => {
+    const result = await run("describe outline");
+    const answer = answerOf(result);
+
+    expect(result.isError).toBe(false);
+    expect(answer).toContain('(name "outline")');
+    expect(answer).toContain("(command outline");
+    expect(answer).toContain('(say "The outline of a path:');
+  }, 30_000);
+
   it("reads a folder as rows a person recognizes", async () => {
     await mkdir(join(sessionDir, "notes"), { recursive: true });
     await writeFile(join(sessionDir, "notes", "a.md"), "# A");
 
-    const result = await run("notes", { mode: "outline" });
+    const result = await run("outline notes");
 
     expect(answerOf(result)).toContain("a.md");
     expect(answerOf(result)).toMatch(/\d+b \d{4}-\d{2}-\d{2}/);
   }, 30_000);
 
   it("keeps a line as a jet, then calls it by its name", async () => {
-    const kept = await run("ls | length", { keep: "count-files" });
-    expect(answerOf(kept)).toContain("(jet count-files");
+    const kept = await run("keep count-files ls | length");
+    expect(answerOf(kept)).toContain("jet: count-files");
 
     const called = await run("count-files");
 

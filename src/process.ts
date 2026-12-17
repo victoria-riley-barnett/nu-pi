@@ -22,6 +22,7 @@ export interface NuProcessOptions {
   config: string;
   cwdStatePath: string;
   cards: string;
+  jets?: string;
 }
 
 /**
@@ -119,6 +120,11 @@ export class NuProcess {
         env.PI_NU_CARDS = this.options.cards;
       }
 
+      if (this.options.jets) {
+        env.NU_PI_JETS = this.options.jets;
+        env.PI_NU_JETS = this.options.jets;
+      }
+
       const child = spawn(NUSHELL_COMMAND, args, {
         cwd,
         detached: process.platform !== "win32",
@@ -197,12 +203,14 @@ export class NuProcess {
   operations(): BashOperations {
     const cards = this.options.cards;
     const cwdState = this.options.cwdStatePath;
+    const jets = this.options.jets;
     const state = {
       NU_PI_CARDS: cards,
       NU_PI_CWD_STATE: cwdState,
       // One release reads both names: a vendored `agent.nu` still asks the old one.
       PI_NU_CARDS: cards,
       PI_NU_CWD_STATE: cwdState,
+      ...(jets ? { NU_PI_JETS: jets, PI_NU_JETS: jets } : {}),
     };
 
     return {

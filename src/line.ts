@@ -143,6 +143,86 @@ export function isDeclaration(statement: string) {
   return /^\$[\w.]*\s*=/.test(statement);
 }
 
+/** A loop discards the value of each body statement, so the tool prints it. */
+const LOOP = /^\s*(for|while|loop)\b/;
+
+function blanked(text: string) {
+  const chars = text.split("");
+
+  for (const range of protectedRanges(text)) {
+    for (let at = range.start; at < range.end; at += 1) {
+      if (chars[at] !== "\n") {
+        chars[at] = " ";
+      }
+    }
+  }
+
+  return chars.join("");
+}
+
+/** The last brace block in a loop statement: its body. */
+function loopBodySpan(statement: string) {
+  const code = blanked(statement);
+  let end = -1;
+
+  for (let at = code.length - 1; at >= 0; at -= 1) {
+    if (code[at] === "}") {
+      end = at;
+      break;
+    }
+  }
+
+  if (end === -1) {
+    return null;
+  }
+
+  let depth = 0;
+
+  for (let at = end; at >= 0; at -= 1) {
+    if (code[at] === "}") {
+      depth += 1;
+    } else if (code[at] === "{") {
+      depth -= 1;
+
+      if (depth === 0) {
+        return { start: at, end: end + 1 };
+      }
+    }
+  }
+
+  return null;
+}
+
+async function wrapLoopBodies(statement: string, render: string) {
+  if (!LOOP.test(statement)) {
+    return statement;
+  }
+
+  const span = loopBodySpan(statement);
+
+  if (!span) {
+    return statement;
+  }
+
+  const body = statement.slice(span.start + 1, span.end - 1);
+  const parsed = await astOf(body);
+
+  if (!parsed || parsed.statements.length === 0) {
+    return statement;
+  }
+
+  const parts: Array<string> = [];
+
+  for (const inner of parsed.statements) {
+    const nested = await wrapLoopBodies(inner, render);
+    parts.push(
+      isDeclaration(nested) ? nested : `(${nested}) | ${render} | print`,
+    );
+  }
+
+  return `${statement.slice(0, span.start + 1)}\n${parts.join("\n")}\n${statement.slice(span.end - 1)}`;
+}
+
 /**
  * Every statement as its own line, so each value reaches the answer. The
  * statements and stages are nu's own parse, so strings, comments and blocks
@@ -168,15 +248,18 @@ export async function wrapStatements(
     return null;
   }
 
-  return statements
-    .map((statement) => {
-      const wrapped = isDeclaration(statement)
-        ? statement
-        : `(${statement}) | ${render} | print`;
+  const wrapped: Array<string> = [];
 
-      return save === "" ? wrapped : `${wrapped}\n${save}`;
-    })
-    .join("\n");
+  for (const statement of statements) {
+    const withBody = await wrapLoopBodies(statement, render);
+    const line = isDeclaration(withBody)
+      ? withBody
+      : `(${withBody}) | ${render} | print`;
+
+    wrapped.push(save === "" ? line : `${line}\n${save}`);
+  }
+
+  return wrapped.join("\n");
 }
 
 export interface Diagnostic {

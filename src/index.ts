@@ -11,25 +11,19 @@ import {
 import { Type } from "@sinclair/typebox";
 import {
   CWD_STATE_FILE,
-  checkCall,
   cleanupTemporaryDirs,
   describeCall,
   getStateDir,
-  keepCall,
-  outlineCall,
+  headOf,
+  outlineTarget,
+  parseCall,
   readSavedCwd,
   runCall,
   sessionId,
 } from "./calls";
 import { scopeOf } from "./nu";
 import { configFor, NuProcess } from "./process";
-import {
-  CARD_FOLDER,
-  Cards,
-  Journal,
-  pruneCards,
-  type ToolMode,
-} from "./store";
+import { CARD_FOLDER, Cards, Journal, pruneCards } from "./store";
 
 export { CARD_MAX_BYTES, capCard } from "./answer";
 
@@ -49,7 +43,17 @@ export async function truncateBashToolOutput(
 const NU_TOOL = "nu";
 
 /** The collapsed row shows this many lines of an answer. */
-const PREVIEW_LINES = 24;
+const PREVIEW_LINES = 8;
+/** One preview line stays within this many characters. */
+const PREVIEW_CHARS = 220;
+
+function clipPreviewLine(line: string) {
+  if (line.length <= PREVIEW_CHARS) {
+    return line;
+  }
+
+  return `${line.slice(0, 170)} … ${line.slice(-40)}`;
+}
 
 interface TimerState {
   startedAt?: number;
@@ -258,40 +262,13 @@ export default function nuBashExtension(pi: ExtensionAPI) {
     name: NU_TOOL,
     label: "nu",
     description:
-      "Run one Nushell line. The answer names the line first, then its value. A line that cannot run answers `(problem kind …)`.",
+      "Run one Nushell line. The answer names the line first, then its value. A line that cannot run answers `(problem kind …)`. Call `describe` to list names and modes.",
     promptSnippet: "Run Nushell in the current working directory",
     promptGuidelines: [],
     parameters: Type.Object({
       command: Type.String({
-        description:
-          "The Nushell line. For `outline`, a path. For `describe`, a name, or empty for the whole scope.",
+        description: "A Nushell line, or a leading mode word and its target.",
       }),
-      mode: Type.Optional(
-        Type.Union(
-          [
-            Type.Literal("run"),
-            Type.Literal("check"),
-            Type.Literal("outline"),
-            Type.Literal("describe"),
-          ],
-          {
-            description:
-              "`run` executes (the default). `check` parses and reports. `outline` reads a path as rows. `describe` asks the scope about one name.",
-          },
-        ),
-      ),
-      keep: Type.Optional(
-        Type.String({
-          description:
-            "Store this line as a jet under this name instead of running it.",
-        }),
-      ),
-      timeout: Type.Optional(
-        Type.Number({
-          description:
-            "Seconds until the call stops. Optional; no default. Must be positive.",
-        }),
-      ),
     }),
     renderCall(args, theme, context) {
       const state = context.state as TimerState;
@@ -304,26 +281,24 @@ export default function nuBashExtension(pi: ExtensionAPI) {
         context.lastComponent instanceof NuText
           ? context.lastComponent
           : new NuText();
-      const command = String(args.command ?? "").replace(/\s*\n\s*/g, " ; ");
-      const shown =
-        context.expanded || command.length <= 80
-          ? command
-          : `${command.slice(0, 52)} … ${command.slice(-24)}`;
+      const parsed = parseCall(String(args.command ?? ""));
+      const command = parsed.text.replace(/\s*\n\s*/g, " ; ");
+      const shown = context.expanded ? command : headOf(command);
       const tags: Array<string> = [];
-      if (args.mode && args.mode !== "run") {
-        tags.push(theme.fg("warning", args.mode));
+      if (parsed.timeout !== undefined) {
+        tags.push(theme.fg("muted", `timeout ${parsed.timeout}s`));
       }
-      if (args.keep) {
-        tags.push(theme.fg("accent", `keep ${args.keep}`));
-      }
-      if (args.timeout !== undefined) {
-        tags.push(theme.fg("muted", `timeout ${args.timeout}s`));
+      if (parsed.mode === "keep") {
+        tags.push(theme.fg("accent", `keep ${parsed.keepName ?? ""}`.trim()));
+      } else if (parsed.mode !== "run") {
+        tags.push(theme.fg("warning", parsed.mode));
       }
       const label = theme.bold(theme.fg("accent", "nu"));
       const meta = tags.length > 0 ? `  ${tags.join("  ")}` : "";
-      const title = theme.bold(theme.fg("toolTitle", shown));
+      const title =
+        shown === "" ? "" : theme.bold(theme.fg("toolTitle", shown));
 
-      text.setText(`${label}${meta}  ${title}`);
+      text.setText([`${label}${meta}`, title].filter(Boolean).join("  "));
 
       return text;
     },
@@ -353,7 +328,9 @@ export default function nuBashExtension(pi: ExtensionAPI) {
 
       if (shown.length > 0) {
         const lines = shown.map((line, index) => {
-          const clean = line.replace(/\s+$/, "");
+          const clean = (
+            options.expanded ? line : clipPreviewLine(line)
+          ).replace(/\s+$/, "");
           const painted = paintLine(theme, clean);
 
           // A table header row reads better dim, above the rows it names.
@@ -380,7 +357,9 @@ export default function nuBashExtension(pi: ExtensionAPI) {
       const timing = timingText({
         state: context.state,
         durationMs: context.durationMs,
-        timeout: details?.timeout ?? context.args?.timeout,
+        timeout:
+          details?.timeout ??
+          parseCall(String(context.args?.command ?? "")).timeout,
         isPartial: options.isPartial,
         cancelled: details?.cancelled,
         timedOut: details?.timedOut,
@@ -404,38 +383,38 @@ export default function nuBashExtension(pi: ExtensionAPI) {
       const cwdStatePath = join(stateDir, CWD_STATE_FILE);
       const cwd = readSavedCwd(cwdStatePath, ctx.cwd);
       const config = configFor(stateDir);
-      const mode: ToolMode = params.mode ?? "run";
-      const text = (params.command ?? "").trim();
+      const call = parseCall((params.command ?? "").trim());
       const id = journal.nextId();
 
-      if (params.keep) {
-        return keepCall(journal, { id, name: params.keep, text, cwd });
+      if (call.mode === "describe") {
+        return describeCall(journal, { id, text: call.text, cwd, config });
       }
 
-      if (mode === "outline") {
-        return outlineCall(journal, { id, text, cwd });
-      }
-
-      if (mode === "describe") {
-        return describeCall(journal, { id, text, cwd, config });
-      }
-
-      if (mode === "check") {
-        return checkCall(journal, { id, text, cwd, dir: stateDir, config });
-      }
+      const label =
+        call.mode === "run" ? undefined : { mode: call.mode, text: call.text };
+      const line =
+        call.mode === "outline"
+          ? `outline ${JSON.stringify(outlineTarget(call.text) || ".")}`
+          : call.mode === "check"
+            ? `check ${JSON.stringify(call.text)}`
+            : call.mode === "keep"
+              ? `keep ${JSON.stringify(call.keepName ?? "")} ${JSON.stringify(call.text)}`
+              : call.text;
 
       return runCall({
         journal,
         id,
         config,
-        text,
+        text: line,
         cwd,
         cwdStatePath,
         dir: stateDir,
         session: sessionId(ctx),
         signal,
         onUpdate,
-        timeout: params.timeout,
+        timeout: call.timeout,
+        ...(label ? { label } : {}),
+        ...(call.mode === "check" ? { repairText: call.text } : {}),
       });
     },
   });
@@ -469,6 +448,7 @@ export default function nuBashExtension(pi: ExtensionAPI) {
         config: configFor(dir),
         cwdStatePath: join(dir, CWD_STATE_FILE),
         cards: join(dir, CARD_FOLDER),
+        jets: new Journal(dir).jetsPath,
       }).operations(),
     };
   });
