@@ -116,19 +116,6 @@ function timingText(input: {
   return [time, limit].filter(Boolean).join(" · ");
 }
 
-/** The call as one line: the mode when it is not `run`, then the command. */
-export function callLine(args: { command?: string; mode?: string }) {
-  const command = String(args.command ?? "").replace(/\s*\n\s*/g, " ; ");
-  const mode = args.mode && args.mode !== "run" ? `${args.mode}  ` : "";
-
-  return `nu  ${mode}${command}`;
-}
-
-/** The id the answer is named by, out of its first line. */
-export function tagOf(head: string) {
-  return head.match(/^nu:\d+/)?.[0] ?? head;
-}
-
 /** The answer's text, out of the tool result. */
 function textOf(result: AgentToolResult<unknown>) {
   return result.content

@@ -118,15 +118,6 @@ export function digestOf(answer: string) {
 /** Ids handed out in this process, so two calls at once cannot share one. */
 const issued = new Map<string, number>();
 
-/** The record a jet is called by, so a wrong name is a refusal and not a run. */
-export function jetNameProblem(name: string) {
-  if (NAME.test(name)) {
-    return null;
-  }
-
-  return `A jet name is one word of letters, digits and dashes. \`${name}\` is not.`;
-}
-
 /**
  * An old row keeps reading: a missing field takes its default, and a row the
  * old release marked `waits` keeps that state.
@@ -305,11 +296,6 @@ export class Journal {
   append(row: JournalRow) {
     appendRow(this.path, row);
     return row;
-  }
-
-  keep(jet: Jet) {
-    appendRow(this.jetsPath, jet);
-    return jet;
   }
 
   /** The live row for a name: the last one written. */

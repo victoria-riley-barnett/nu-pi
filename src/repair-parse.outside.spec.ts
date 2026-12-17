@@ -12,7 +12,6 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import nuBashExtension, { repairFor } from "./index";
-import { checkLine } from "./line";
 import { configFor } from "./process";
 
 type RegisteredTool = Parameters<ExtensionAPI["registerTool"]>[0];
@@ -102,35 +101,31 @@ function toolFor(dir: string) {
 
 describe("a repair is a line nu reads", () => {
   let dir = "";
+  let tool: ReturnType<typeof toolFor>;
 
   beforeAll(async () => {
     dir = await mkdtemp(join(tmpdir(), "nu-repair-"));
+    tool = toolFor(dir);
   });
 
   afterAll(async () => {
     await rm(dir, { recursive: true, force: true });
   });
 
-  for (const [index, habit] of HABITS.entries()) {
+  for (const habit of HABITS) {
     it(`parses: ${habit.line}`, async () => {
       const repair = await repairFor(habit.line, dir, configFor(dir));
 
       expect(repair).not.toBeNull();
 
-      const check = await checkLine(repair?.line ?? "", {
-        cwd: dir,
-        config: configFor(dir),
-        dir,
-        name: `repair-${index}`,
-      });
-      const errors = check.diagnostics.filter(
-        (entry) => entry.severity.toLowerCase() === "error",
+      const answer = textOf(
+        await tool.run(`check ${JSON.stringify(repair?.line ?? "")}`),
       );
 
-      expect({
+      expect({ line: repair?.line, ok: answer.includes("ok: true") }).toEqual({
         line: repair?.line,
-        errors: errors.map((entry) => `${entry.line}: ${entry.message}`),
-      }).toEqual({ line: repair?.line, errors: [] });
+        ok: true,
+      });
     }, 60_000);
   }
 
