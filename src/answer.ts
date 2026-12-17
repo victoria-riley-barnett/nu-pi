@@ -5,7 +5,7 @@ export const CARD_MAX_BYTES = 2 * 1024 * 1024;
 
 /** The answer shown in the transcript stays this small; the card keeps the rest. */
 export const OUTPUT_MAX_BYTES = 4 * 1024;
-export const OUTPUT_MAX_LINES = 60;
+export const OUTPUT_MAX_LINES = 40;
 
 /** One answer as it will be read: two ends, and what the caller kept. */
 export type Cut = {

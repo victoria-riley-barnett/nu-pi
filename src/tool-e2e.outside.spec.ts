@@ -270,7 +270,7 @@ describe("nushell tool calls", () => {
     const file = join(sessionDir, "keep.txt");
     await writeFile(file, "here");
 
-    const result = await run(`check rm ${file}`);
+    const result = await run(`check "rm ${file}"`);
 
     expect(textOf(result)).toMatch(/^nu:1 {2}check {2}/);
     expect(answerOf(result)).toContain("count: 1");
@@ -354,7 +354,7 @@ describe("nushell tool calls", () => {
     await mkdir(join(sessionDir, "notes"), { recursive: true });
     await writeFile(join(sessionDir, "notes", "a.md"), "# A");
 
-    const result = await run("outline notes");
+    const result = await run('outline "notes"');
 
     expect(answerOf(result)).toContain("a.md");
     expect(answerOf(result)).toMatch(/\d+b \d{4}-\d{2}-\d{2}/);

@@ -135,6 +135,23 @@ const MODE_HEAD = /^(check|outline|describe|keep)(?:\s+([\s\S]*))?$/;
 const TIMEOUT_HEAD =
   /^timeout\s+(-?(?:\d+(?:\.\d+)?|\.\d+))(?:s|sec)?(?:\s+([\s\S]*))?$/;
 
+/** A whole quoted argument, without its outer quotes. */
+function unquote(text: string) {
+  const t = text.trim();
+  const quote = t[0];
+
+  if (t.length < 2 || (quote !== '"' && quote !== "'") || t.at(-1) !== quote) {
+    return t;
+  }
+
+  try {
+    const value = JSON.parse(t) as unknown;
+    return typeof value === "string" ? value : t.slice(1, -1);
+  } catch {
+    return t.slice(1, -1);
+  }
+}
+
 /** A command line as one call: its mode, target, jet name, and timeout. */
 export function parseCall(command: string): Call {
   const raw = command.trim();
@@ -152,15 +169,15 @@ export function parseCall(command: string): Call {
   }
 
   const word = mode[1] as "check" | "outline" | "describe" | "keep";
-  const body = (mode[2] ?? "").trim();
+  const body = unquote(mode[2] ?? "");
 
   if (word === "keep") {
     const named = body.match(/^(\S+)(?:\s+([\s\S]*))?$/);
 
     return {
       mode: "keep",
-      keepName: named?.[1] ?? "",
-      text: (named?.[2] ?? "").trim(),
+      keepName: unquote(named?.[1] ?? ""),
+      text: unquote(named?.[2] ?? ""),
       ...(seconds === undefined ? {} : { timeout: seconds }),
     };
   }
