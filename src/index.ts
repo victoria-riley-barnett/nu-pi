@@ -15,7 +15,6 @@ import {
   describeCall,
   getStateDir,
   headOf,
-  outlineTarget,
   parseCall,
   readSavedCwd,
   runCall,
@@ -224,7 +223,7 @@ function paintLine(theme: Painter, line: string) {
   return theme.fg("text", line);
 }
 
-export { exitProblem, getStateDir, headOf, outlineTarget } from "./calls";
+export { exitProblem, getStateDir, headOf } from "./calls";
 export { type Repair, repairFor, repairOf } from "./habits";
 
 export default function nuBashExtension(pi: ExtensionAPI) {
@@ -248,14 +247,11 @@ export default function nuBashExtension(pi: ExtensionAPI) {
   pi.registerTool({
     name: NU_TOOL,
     label: "nu",
-    description:
-      "Run one Nushell line. The answer names the line first, then its value. A line that cannot run answers `(problem kind …)`. Call `describe` to list names and modes.",
+    description: "Run one Nushell line.",
     promptSnippet: "Run Nushell in the current working directory",
     promptGuidelines: [],
     parameters: Type.Object({
-      command: Type.String({
-        description: "A Nushell line, or a leading mode word and its target.",
-      }),
+      command: Type.String({ description: "The Nushell line." }),
     }),
     renderCall(args, theme, context) {
       const state = context.state as TimerState;
@@ -380,13 +376,11 @@ export default function nuBashExtension(pi: ExtensionAPI) {
       const label =
         call.mode === "run" ? undefined : { mode: call.mode, text: call.text };
       const line =
-        call.mode === "outline"
-          ? `outline ${JSON.stringify(outlineTarget(call.text) || ".")}`
-          : call.mode === "check"
-            ? `check ${JSON.stringify(call.text)}`
-            : call.mode === "keep"
-              ? `keep ${JSON.stringify(call.keepName ?? "")} ${JSON.stringify(call.text)}`
-              : call.text;
+        call.mode === "check"
+          ? `check ${JSON.stringify(call.text)}`
+          : call.mode === "keep"
+            ? `keep ${JSON.stringify(call.keepName ?? "")} ${JSON.stringify(call.text)}`
+            : call.text;
 
       return runCall({
         journal,

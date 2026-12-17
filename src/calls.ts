@@ -130,7 +130,7 @@ export interface Call {
 }
 
 /** The leading words that name a mode, and the line left after them. */
-const MODE_HEAD = /^(check|outline|describe|keep)(?:\s+([\s\S]*))?$/;
+const MODE_HEAD = /^(check|describe|keep)(?:\s+([\s\S]*))?$/;
 /** A leading timeout directive: seconds before the rest runs. */
 const TIMEOUT_HEAD =
   /^timeout\s+(-?(?:\d+(?:\.\d+)?|\.\d+))(?:s|sec)?(?:\s+([\s\S]*))?$/;
@@ -168,7 +168,7 @@ export function parseCall(command: string): Call {
     };
   }
 
-  const word = mode[1] as "check" | "outline" | "describe" | "keep";
+  const word = mode[1] as "check" | "describe" | "keep";
   const body = unquote(mode[2] ?? "");
 
   if (word === "keep") {
@@ -274,19 +274,12 @@ function unboundIn(output: string, entries: readonly ScopeEntry[]) {
 
 /**
  * A mode's target: the words after the mode's own name, when a call names the
- * mode twice. Only the mode in use loses its word, so a folder called `run` or
- * `check` keeps its name in the path. More text must follow, or the word is the
- * target itself.
+ * mode twice. More text must follow, or the word is the target itself.
  */
-function targetOf(mode: "outline" | "describe", text: string) {
+function targetOf(mode: "describe", text: string) {
   const [head = "", ...rest] = text.trim().split(/\s+/);
 
   return head === mode && rest.length > 0 ? rest.join(" ") : text.trim();
-}
-
-/** The path an outline reads, with a repeated `outline` word dropped. */
-export function outlineTarget(text: string) {
-  return targetOf("outline", text);
 }
 
 /**

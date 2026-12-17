@@ -48,15 +48,11 @@ def __outline_dir [path: string] {
 }
 
 def __outline_first_match [line: string, patterns: list<string>] {
-    let first = ($line | parse --regex ($patterns | get 0) | first)
-    let second = (if $first != null { $first } else { $line | parse --regex ($patterns | get 1) | first })
-    let third = (if $second != null { $second } else { $line | parse --regex ($patterns | get 2) | first })
-
-    if $third != null {
-        $third
-    } else {
-        $line | parse --regex ($patterns | get 3) | first
+    for pattern in $patterns {
+        let found = ($line | parse --regex $pattern | first)
+        if $found != null { return $found }
     }
+    null
 }
 
 def __outline_file [path: string] {
@@ -105,21 +101,20 @@ def __outline_file [path: string] {
                 }
             } else {
                 let defined = (__outline_first_match $line [
-                    '^\s*(?:export\s+)?def\s+(?<name>[^\s\[{\(]+)'
-                    '^\s*(?:export\s+)?(?:async\s+)?function\s+(?<name>[^\s<\{\(]+)'
-                    '^\s*(?:export\s+)?(?:type|interface|class|struct|enum)\s+(?<name>[^\s<\{\(]+)'
-                    '^\s*(?:export\s+)?(?:const|let|var)\s+(?<name>[^\s=:]+)'
+                    '^(?:export\s+)?def\s+(?<name>[^\s\[{\(]+)'
+                    '^(?:export\s+)?(?:async\s+)?function\s+(?<name>[^\s<\{\(]+)'
+                    '^(?:export\s+)?(?:type|interface|class|struct|enum)\s+(?<name>[^\s<\{\(]+)'
                 ])
 
                 if $defined != null {
                     { span: $at, kind: "def", name: ($defined.name | default ""), note: "" }
                 } else {
-                    let module = ($line | parse --regex '^\s*(?:export\s+)?module\s+(?<name>[^\s\{]+)' | first)
+                    let module = ($line | parse --regex '^(?:export\s+)?module\s+(?<name>[^\s\{]+)' | first)
 
                     if $module != null {
                         { span: $at, kind: "use", name: ($module.name | default ""), note: "module" }
                     } else {
-                        let used = ($line | parse --regex '^\s*(?:export\s+)?use\s+(?<name>.+)$' | first)
+                        let used = ($line | parse --regex '^(?:export\s+)?use\s+(?<name>.+)$' | first)
 
                         if $used != null {
                             { span: $at, kind: "use", name: ($used.name | str trim), note: "" }
