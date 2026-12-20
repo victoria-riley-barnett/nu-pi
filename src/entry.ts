@@ -8,6 +8,22 @@ import { summaryOf } from "./nu";
 /** The collapsed card shows this many body lines. */
 export const PREVIEW_LINES = 20;
 
+/** Below this inner width, headings wrap whole instead of clipping. */
+const THIN_WIDTH = 24;
+
+/** Room a heading keeps beside its timing before timing drops to its own row. */
+const HEAD_MIN = 12;
+
+interface Row {
+  bg: string;
+  text: string;
+  wrap?: boolean;
+  /** Plain prefix on the first line. */
+  first?: string;
+  /** Plain prefix on each wrapped continuation line. */
+  hang?: string;
+}
+
 export interface CardTheme {
   fg(
     color:
@@ -117,6 +133,30 @@ export function timingText(entry: NuEntry) {
   return `${entry.isPartial ? "Elapsed" : "Took"} ${elapsedText}`;
 }
 
+/** Wrap one row to a width, keeping its prefixes and every line inside it. */
+function wrapRow(row: Row, inner: number) {
+  const first = row.first ?? "";
+  const hang = row.hang ?? first;
+  const lead = visibleWidth(first) + visibleWidth(hang) <= inner ? first : "";
+  const tail = visibleWidth(hang) < inner ? hang : "";
+  const room = Math.max(
+    1,
+    inner - Math.max(visibleWidth(lead), visibleWidth(tail)),
+  );
+  const lines = wrapTextWithAnsi(row.text, room);
+
+  return lines
+    .map((line, index) => {
+      // A wrapped indent can leave a blank first line; drop it.
+      const prefix = index === 0 ? lead : tail;
+      return `${prefix}${line}`;
+    })
+    .filter(
+      (line, index, all) =>
+        !(index === 0 && all.length > 1 && line.trim() === ""),
+    );
+}
+
 /** One body line: problems stand out, hints and the line to copy read apart. */
 function paintLine(theme: CardTheme, line: string) {
   const trimmed = line.trimStart();
@@ -176,6 +216,50 @@ function rightRow(text: string, right: string, inner: number) {
   return `${left}${" ".repeat(gap)}${right}`;
 }
 
+/** A head row: timing sits right on wide rows, and drops below on thin ones. */
+function headRows(
+  bg: string,
+  text: string,
+  timing: string,
+  inner: number,
+  first: string,
+  hang: string,
+): Array<Row> {
+  const timingWidth = visibleWidth(timing);
+
+  if (inner < THIN_WIDTH) {
+    const rows: Array<Row> = [{ bg, text, wrap: true, first, hang }];
+
+    if (timing !== "") {
+      rows.push({
+        bg,
+        text: `${" ".repeat(Math.max(0, inner - timingWidth))}${timing}`,
+      });
+    }
+
+    return rows;
+  }
+
+  const room = timing === "" ? inner : inner - timingWidth - 2;
+
+  if (room < HEAD_MIN) {
+    return [
+      { bg, text: `${first}${text}` },
+      {
+        bg,
+        text: `${" ".repeat(Math.max(0, inner - timingWidth))}${timing}`,
+      },
+    ];
+  }
+
+  return [
+    {
+      bg,
+      text: rightRow(`${first}${text}`, timing, inner),
+    },
+  ];
+}
+
 /** The shared leading stages across every entry in the stack. */
 function commonStages(lists: Array<Array<string>>) {
   const first = lists[0] ?? [];
@@ -208,7 +292,7 @@ function bodyRows(
   entry: NuEntry,
   bg: string,
   indent: string,
-  rows: Array<{ bg: string; text: string; wrap?: boolean }>,
+  rows: Array<Row>,
 ) {
   const raw = entry.expanded ? entry.body : entry.body.slice(0, PREVIEW_LINES);
 
@@ -219,14 +303,17 @@ function bodyRows(
         ? theme.fg("muted", clean)
         : paintLine(theme, clean);
 
-    rows.push({ bg, text: `${indent}${painted}`, wrap: true });
+    rows.push({ bg, text: painted, wrap: true, first: indent, hang: indent });
   });
 
   if (raw.length < entry.body.length) {
     const hidden = entry.body.length - raw.length;
     rows.push({
       bg,
-      text: `${indent}${theme.fg("muted", `… ${hidden} more lines, ${entry.hint}`)}`,
+      text: theme.fg("muted", `… ${hidden} more lines, ${entry.hint}`),
+      wrap: true,
+      first: indent,
+      hang: indent,
     });
   }
 }
@@ -269,8 +356,8 @@ export function layoutCard(
     return [];
   }
 
-  const inner = Math.max(1, width - 2);
-  const rows: Array<{ bg: string; text: string; wrap?: boolean }> = [];
+  const inner = Math.max(0, width - 2);
+  const rows: Array<Row> = [];
   const summary =
     summaryOverride ??
     summaryOf(
@@ -281,8 +368,10 @@ export function layoutCard(
   if (summary !== undefined) {
     rows.push({
       bg: backgroundOf(visible[0] as NuEntry),
-      text: `  ${theme.italic(theme.fg("muted", summary))}`,
+      text: theme.italic(theme.fg("muted", summary)),
       wrap: true,
+      first: "  ",
+      hang: "  ",
     });
   }
 
@@ -293,10 +382,16 @@ export function layoutCard(
       ? entry.body
       : entry.body.slice(0, PREVIEW_LINES);
 
-    rows.push({
-      bg,
-      text: rightRow(singleHead(theme, entry), timingOf(theme, entry), inner),
-    });
+    rows.push(
+      ...headRows(
+        bg,
+        singleHead(theme, entry),
+        timingOf(theme, entry),
+        inner,
+        "",
+        "  ",
+      ),
+    );
 
     if (summary !== undefined && raw.length > 0) {
       rows.push({ bg, text: "" });
@@ -319,6 +414,7 @@ export function layoutCard(
       rows.push({
         bg: backgroundOf(first),
         text: `${theme.bold(theme.fg("toolTitle", prefix.join(" › ")))}${meta}`,
+        wrap: true,
       });
     }
 
@@ -332,28 +428,31 @@ export function layoutCard(
         stages.length > 0
           ? stages.join(" › ")
           : entry.command.replace(/\s+/g, " ").trim();
-      const head =
+      const content =
         prefix.length === 0
-          ? `${glyph}${singleHead(theme, entry)}`
-          : `${glyph}${theme.bold(theme.fg("toolTitle", command))}`;
+          ? singleHead(theme, entry)
+          : theme.bold(theme.fg("toolTitle", command));
 
-      rows.push({
-        bg,
-        text: rightRow(head, timingOf(theme, entry), inner),
-      });
+      rows.push(
+        ...headRows(bg, content, timingOf(theme, entry), inner, glyph, "  "),
+      );
       bodyRows(theme, entry, bg, `${cont}  `, rows);
     });
   }
 
-  return rows.flatMap(({ bg, text, wrap }) => {
-    const lines = wrap
-      ? wrapTextWithAnsi(text, inner)
-      : [truncateToWidth(text, inner, "…")];
+  return rows.flatMap((row) => {
+    const { bg } = row;
+    const lines =
+      inner === 0
+        ? [""]
+        : row.wrap
+          ? wrapRow(row, inner)
+          : [truncateToWidth(`${row.first ?? ""}${row.text}`, inner, "…")];
 
     return lines.map((clipped) => {
       const padded = ` ${clipped}${" ".repeat(Math.max(0, width - 1 - visibleWidth(clipped)))}`;
 
-      return paintRow(theme, bg, padded);
+      return paintRow(theme, bg, truncateToWidth(padded, width, ""));
     });
   });
 }
