@@ -68,7 +68,7 @@ describe("nu tool timeout", () => {
 
     const result = await nuTool.execute(
       "bad-timeout",
-      { command: "timeout 0s 1 + 1" },
+      { command: "1 + 1", timeout: 0 },
       undefined,
       undefined,
       {
@@ -93,7 +93,7 @@ describe("nu tool timeout", () => {
     const started = Date.now();
     const result = await nuTool.execute(
       "timeout-check",
-      { command: "timeout 1s sleep 30sec" },
+      { command: "sleep 30sec", timeout: 1 },
       undefined,
       undefined,
       {
@@ -113,4 +113,33 @@ describe("nu tool timeout", () => {
     );
     expect(elapsed).toBeLessThan(15_000);
   }, 60_000);
+
+  it("says a person's cancel was cancelled, not timed out", async () => {
+    if (!nuTool) {
+      throw new Error("nu tool was not registered");
+    }
+
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), 150);
+
+    const result = await nuTool.execute(
+      "cancel-check",
+      { command: "sleep 30sec", timeout: 30 },
+      controller.signal,
+      undefined,
+      {
+        cwd: sessionDir,
+        sessionManager: { getSessionDir: () => sessionDir },
+      } as unknown as ExtensionToolContext,
+    );
+    const said = result.content
+      .map((part) => (part.type === "text" ? part.text : ""))
+      .join("\n");
+
+    expect(result.isError).toBe(true);
+    expect(said).toContain("(problem cancelled)");
+    expect(said).not.toContain("(problem timeout");
+    expect(result.details).toMatchObject({ cancelled: true });
+    expect((result.details as { timedOut?: boolean }).timedOut).toBeUndefined();
+  }, 30_000);
 });

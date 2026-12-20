@@ -7,19 +7,14 @@ import {
   readFileSync,
   readSync,
   statSync,
+  writeFileSync,
 } from "node:fs";
 import { mkdir, readdir, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 import { formatSize } from "@earendil-works/pi-coding-agent";
 
-import {
-  capCard,
-  keepBothEnds,
-  OUTPUT_MAX_BYTES,
-  OUTPUT_MAX_LINES,
-  type Problem,
-} from "./answer";
+import { capCard, keepBothEnds, maxInjected, type Problem } from "./answer";
 
 export type ToolMode = "run" | "check" | "outline" | "describe" | "keep";
 export type Author = "person" | "agent";
@@ -76,6 +71,9 @@ export const DIGEST_BYTES = 4096;
 
 /** A call reads the end of the journal, and never more than this. */
 export const TAIL_BYTES = 64 * 1024;
+
+/** A journal keeps this much tail; older rows go first. */
+export const JOURNAL_MAX_BYTES = 2 * 1024 * 1024;
 
 /** A byte cut that keeps the text valid: a split character is dropped. */
 function cut(text: string, limit: number) {
@@ -246,9 +244,44 @@ function highestId(lines: readonly string[]) {
   return id;
 }
 
+/** Keep the newest rows under the cap, so one long session stays bounded. */
+function trimJournal(path: string) {
+  try {
+    if (statSync(path).size <= JOURNAL_MAX_BYTES) {
+      return;
+    }
+
+    const lines = readFileSync(path, "utf-8").split("\n").filter(Boolean);
+    const kept: Array<string> = [];
+    let bytes = 0;
+
+    for (let index = lines.length - 1; index >= 0; index -= 1) {
+      const line = lines[index];
+
+      if (line === undefined) {
+        continue;
+      }
+
+      const size = Buffer.byteLength(line, "utf-8") + 1;
+
+      if (bytes + size > JOURNAL_MAX_BYTES && kept.length > 0) {
+        break;
+      }
+
+      kept.push(line);
+      bytes += size;
+    }
+
+    writeFileSync(path, `${kept.reverse().join("\n")}\n`);
+  } catch {
+    // A journal that cannot trim still keeps its rows.
+  }
+}
+
 function appendRow(path: string, row: unknown) {
   mkdirSync(dirname(path), { recursive: true });
   appendFileSync(path, `${JSON.stringify(row)}\n`);
+  trimJournal(path);
 }
 
 /**
@@ -430,8 +463,7 @@ export class Cards {
   }> {
     const card = await this.save(options.name, output);
     const cut = keepBothEnds(output, {
-      maxBytes: OUTPUT_MAX_BYTES,
-      maxLines: OUTPUT_MAX_LINES,
+      ...maxInjected(),
       id: options.name,
     });
 

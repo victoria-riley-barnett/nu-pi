@@ -22,7 +22,7 @@ import {
   searchName,
   usageLine,
 } from "./nu";
-import { type BashToolUpdate, digest, NuProcess } from "./process";
+import { digest, NuProcess, type ToolUpdate } from "./process";
 import {
   CARD_FOLDER,
   Cards,
@@ -116,77 +116,15 @@ export function sessionId(ctx: ExtensionContext) {
   return manager.getSessionId?.() || basename(getStateDir(ctx));
 }
 
+/** The saved directory belongs to one session, not the shared session folder. */
+export function cwdStatePathOf(ctx: ExtensionContext) {
+  return join(getStateDir(ctx), `${CWD_STATE_FILE}-${sessionId(ctx)}`);
+}
+
 interface ToolReply {
   content: Array<{ type: "text"; text: string }>;
   details: Record<string, unknown>;
   isError: boolean;
-}
-
-export interface Call {
-  mode: ToolMode;
-  text: string;
-  keepName?: string;
-  timeout?: number;
-}
-
-/** The leading words that name a mode, and the line left after them. */
-const MODE_HEAD = /^(check|describe|keep)(?:\s+([\s\S]*))?$/;
-/** A leading timeout directive: seconds before the rest runs. */
-const TIMEOUT_HEAD =
-  /^timeout\s+(-?(?:\d+(?:\.\d+)?|\.\d+))(?:s|sec)?(?:\s+([\s\S]*))?$/;
-
-/** A whole quoted argument, without its outer quotes. */
-function unquote(text: string) {
-  const t = text.trim();
-  const quote = t[0];
-
-  if (t.length < 2 || (quote !== '"' && quote !== "'") || t.at(-1) !== quote) {
-    return t;
-  }
-
-  try {
-    const value = JSON.parse(t) as unknown;
-    return typeof value === "string" ? value : t.slice(1, -1);
-  } catch {
-    return t.slice(1, -1);
-  }
-}
-
-/** A command line as one call: its mode, target, jet name, and timeout. */
-export function parseCall(command: string): Call {
-  const raw = command.trim();
-  const timeout = raw.match(TIMEOUT_HEAD);
-  const rest = timeout ? (timeout[2] ?? "").trim() : raw;
-  const seconds = timeout ? Number(timeout[1]) : undefined;
-  const mode = rest.match(MODE_HEAD);
-
-  if (!mode) {
-    return {
-      mode: "run",
-      text: rest,
-      ...(seconds === undefined ? {} : { timeout: seconds }),
-    };
-  }
-
-  const word = mode[1] as "check" | "describe" | "keep";
-  const body = unquote(mode[2] ?? "");
-
-  if (word === "keep") {
-    const named = body.match(/^(\S+)(?:\s+([\s\S]*))?$/);
-
-    return {
-      mode: "keep",
-      keepName: unquote(named?.[1] ?? ""),
-      text: unquote(named?.[2] ?? ""),
-      ...(seconds === undefined ? {} : { timeout: seconds }),
-    };
-  }
-
-  return {
-    mode: word,
-    text: body,
-    ...(seconds === undefined ? {} : { timeout: seconds }),
-  };
 }
 
 /**
@@ -318,6 +256,47 @@ export function exitProblem(code: number): Problem {
   };
 }
 
+const SEARCH_PROGRAMS = new Set(["rg", "grep", "egrep", "fgrep", "ag", "ack"]);
+
+/** The leading program word after any `cd` setup or habit wrapper. */
+function programHeadOf(command: string) {
+  let line = command.trim();
+
+  for (;;) {
+    const next = line
+      .replace(/^cd\s+[^;\n]*(?:;|\n)\s*/, "")
+      .replace(/^(?:do\s+(?:-i\s+)?\{|try\s*\{)\s*/, "")
+      .replace(/^\^\s*/, "")
+      .trimStart();
+
+    if (next === line) {
+      return line.match(/^[A-Za-z_][\w-]*/)?.[0] ?? "";
+    }
+
+    line = next;
+  }
+}
+
+/**
+ * A search program exits 1 when it finds no match, with no output. That is an
+ * empty answer, not a failed call.
+ */
+function isNoMatchExit(command: string, exitCode: number, output: string) {
+  if (exitCode !== 1 || output.trim() !== "") {
+    return false;
+  }
+
+  const head = programHeadOf(command);
+  if (SEARCH_PROGRAMS.has(head)) {
+    return true;
+  }
+
+  return (
+    head === "git" &&
+    /^git\s+grep\b/.test(command.trim().replace(/^\^+\s*/, ""))
+  );
+}
+
 export async function describeCall(
   journal: Journal,
   call: { id: number; text: string; cwd: string; config: string },
@@ -394,6 +373,98 @@ export async function describeCall(
   return answer([formatProblem(problem), nearLine(problem)]);
 }
 
+/** The answer lines and problems for one finished run, shared by tool and ! lines. */
+export async function shapeRun(options: {
+  command: string;
+  cwd: string;
+  config: string;
+  cards: Cards;
+  id: number;
+  output: string;
+  exitCode: number;
+  cancelled?: boolean;
+  timedOut?: boolean;
+  timeout?: number;
+}) {
+  const { command, cwd, config, cards, id, output, exitCode } = options;
+  const cancelled = options.cancelled === true;
+  const kept = await cards.truncate(output, { name: String(id) });
+  // nu refused the line: the answer says what nu refused, with its own
+  // fields, while the card above still holds the raw output.
+  const diagnostic = cancelled || exitCode === 0 ? null : diagnosticOf(output);
+  const body: Array<string> = [];
+  // A warning that names a replacement teaches in motion: the call ran, and
+  // nu said what to write next time. The problem replaces the warning's own
+  // line, so one fact is not said twice.
+  const notices =
+    diagnostic || cancelled || exitCode !== 0
+      ? []
+      : diagnosticsOf(output)
+          .filter((notice) => notice.wanted !== null)
+          .slice(0, 2);
+  const answer = notices.length === 0 ? kept.output : keepValues(kept.output);
+  // One refused statement must not hide the others: the error block is
+  // restated as the problem below, and the rest of the answer still shows.
+  const shown = diagnostic ? outputWithoutErrors(answer) : answer;
+
+  if (shown) {
+    body.push(shown);
+  }
+
+  // Bytes come back as text with a marker, and the marker alone leaves the
+  // model holding a hexdump; `lines` is the read that gives it rows again.
+  if (/bytes of hex, read as text|bytes were not text/.test(answer)) {
+    body.push("`lines` reads those bytes as rows.");
+  }
+
+  for (const notice of notices) {
+    body.push(formatProblem(await nuProblem(notice, cwd, config)));
+  }
+
+  // A refusal no longer hides the answer, so the cut still names its card.
+  if (kept.problem) {
+    body.push(formatProblem(kept.problem));
+    body.push(`the whole answer: recall ${id}`);
+  }
+
+  if (cancelled) {
+    body.push(
+      formatProblem(
+        options.timedOut
+          ? { kind: "timeout", seconds: options.timeout ?? 0 }
+          : { kind: "cancelled" },
+      ),
+    );
+  } else if (diagnostic) {
+    body.push(formatProblem(await nuProblem(diagnostic, cwd, config)));
+  } else if (exitCode !== 0) {
+    const noMatch = isNoMatchExit(command, exitCode, output);
+
+    if (!noMatch) {
+      const unbound = unboundIn(output, await scopeOf(cwd, config));
+
+      if (unbound) {
+        body.push(formatProblem(unbound));
+
+        const near = nearLine(unbound);
+        if (near) {
+          body.push(near);
+        }
+      } else {
+        body.push(formatProblem(exitProblem(exitCode)));
+      }
+    }
+  }
+
+  return {
+    body,
+    kept,
+    diagnostic,
+    notices,
+    noMatch: isNoMatchExit(command, exitCode, output),
+  };
+}
+
 export async function runCall(options: {
   journal: Journal;
   id: number;
@@ -405,7 +476,7 @@ export async function runCall(options: {
   /** The session a card link names: the one whose state dir holds `cards/`. */
   session: string;
   signal?: AbortSignal;
-  onUpdate?: (update: BashToolUpdate) => void;
+  onUpdate?: (update: ToolUpdate) => void;
   timeout?: number;
   /** The call row and journal name a mode and line of their own. */
   label?: { mode: ToolMode; text: string };
@@ -414,8 +485,8 @@ export async function runCall(options: {
 }): Promise<ToolReply> {
   const { journal, id, text, cwd, dir, config, session } = options;
   const mode = options.label?.mode ?? "run";
-  const shownText = options.label?.text ?? text;
   const repairText = options.repairText ?? text;
+  let shownText = options.label?.text ?? text;
 
   if (!text) {
     return reply({
@@ -444,7 +515,7 @@ export async function runCall(options: {
       body: [
         formatProblem({
           kind: "usage",
-          message: "A timeout must be 1 to 2147483 seconds.",
+          message: "A timeout must be positive and at most 2147483 seconds.",
         }),
       ],
       isError: true,
@@ -453,7 +524,13 @@ export async function runCall(options: {
 
   const repair = await repairFor(repairText, cwd, config);
 
-  if (repair) {
+  // A run fixes the most obvious bash habits in place and runs the line nu can
+  // read: a refusal costs a whole call for a fix the tool already knows.
+  const autoFixed = repair?.kind === "bashism" && repair.auto && mode === "run";
+  const line = autoFixed && repair ? repair.line : text;
+  shownText = options.label?.text ?? line;
+
+  if (repair && !autoFixed) {
     record(journal, {
       id,
       at: Date.now(),
@@ -488,8 +565,8 @@ export async function runCall(options: {
     });
   }
 
-  const expanded = expandJet(text, journal.jets());
-  const command = expanded?.text ?? text;
+  const expanded = expandJet(line, journal.jets());
+  const command = expanded?.text ?? line;
   const nu = new NuProcess({
     config,
     cwdStatePath: options.cwdStatePath,
@@ -509,6 +586,8 @@ export async function runCall(options: {
       }, options.timeout * 1000)
     : undefined;
 
+  let result: Awaited<ReturnType<NuProcess["run"]>>;
+
   try {
     const combinedSignal = AbortSignal.any(
       options.signal
@@ -516,128 +595,71 @@ export async function runCall(options: {
         : [timeoutController.signal],
     );
 
-    const result = await nu.run(command, {
+    result = await nu.run(command, {
       cwd,
       signal: combinedSignal,
       onUpdate: options.onUpdate,
     });
-
-    const kept = await cards.truncate(result.output, {
-      name: String(id),
-    });
-
-    // nu refused the line: the answer says what nu refused, with its own
-    // fields, while the card above still holds the raw output.
-    const diagnostic =
-      result.cancelled || result.exitCode === 0
-        ? null
-        : diagnosticOf(result.output);
-
-    const body: Array<string> = [];
-
-    if (expanded) {
-      body.push(`jet  ${command}`);
-    }
-
-    // A warning that names a replacement teaches in motion: the call ran, and
-    // nu said what to write next time. The problem replaces the warning's own
-    // line, so one fact is not said twice.
-    const notices =
-      diagnostic || result.cancelled || result.exitCode !== 0
-        ? []
-        : diagnosticsOf(result.output)
-            .filter((notice) => notice.wanted !== null)
-            .slice(0, 2);
-
-    const answer = notices.length === 0 ? kept.output : keepValues(kept.output);
-
-    // One refused statement must not hide the others: the error block is
-    // restated as the problem below, and the rest of the answer still shows.
-    const shown = diagnostic ? outputWithoutErrors(answer) : answer;
-
-    if (shown) {
-      body.push(shown);
-    }
-
-    // Bytes come back as text with a marker, and the marker alone leaves the
-    // model holding a hexdump; `lines` is the read that gives it rows again.
-    if (/bytes of hex, read as text|bytes were not text/.test(answer)) {
-      body.push("`lines` reads those bytes as rows.");
-    }
-
-    for (const notice of notices) {
-      body.push(formatProblem(await nuProblem(notice, cwd, config)));
-    }
-
-    // A refusal no longer hides the answer, so the cut still names its card.
-    if (kept.problem) {
-      body.push(formatProblem(kept.problem));
-      body.push(`the whole answer: recall ${id}`);
-    }
-
-    if (result.cancelled) {
-      // `0` seconds names a person's cancel; a real clock is the only other case.
-      body.push(
-        formatProblem({
-          kind: "timeout",
-          seconds: timedOut ? (options.timeout ?? 0) : 0,
-        }),
-      );
-    } else if (diagnostic) {
-      body.push(formatProblem(await nuProblem(diagnostic, cwd, config)));
-    } else if (result.exitCode !== 0) {
-      const unbound = unboundIn(result.output, await scopeOf(cwd, config));
-
-      if (unbound) {
-        body.push(formatProblem(unbound));
-
-        const near = nearLine(unbound);
-        if (near) {
-          body.push(near);
-        }
-      } else {
-        body.push(formatProblem(exitProblem(result.exitCode)));
-      }
-    }
-
-    record(journal, {
-      id,
-      at: Date.now(),
-      by: "agent",
-      mode,
-      chat: journal.chat,
-      cwd,
-      text: options.label ? shownText : command,
-      state: "ran",
-      exit: result.exitCode,
-      digest: digestOf(result.output),
-      // `cards.truncate` wrote `<dir>/cards/<id>.txt` above, so this row can
-      // link it.
-      out: kept.path ? { session, row: id } : null,
-      jet: expanded?.jet.name,
-    });
-
-    const about = await aboutFor(command, cwd, config);
-
-    return reply({
-      id,
-      mode,
-      text: shownText,
-      body,
-      isError: result.exitCode !== 0 || result.cancelled,
-      details: {
-        cwd,
-        exitCode: result.exitCode,
-        killed: result.cancelled,
-        ...(timedOut ? { timedOut } : {}),
-        ...(result.cancelled && !timedOut ? { cancelled: true } : {}),
-        ...(options.timeout === undefined ? {} : { timeout: options.timeout }),
-        truncated: kept.truncated,
-        jet: expanded?.jet.name,
-        ...(about ? { about } : {}),
-      },
-    });
   } finally {
     clearTimeout(timeoutHandle);
   }
+
+  const shaped = await shapeRun({
+    command,
+    cwd,
+    config,
+    cards,
+    id,
+    output: result.output,
+    exitCode: result.exitCode,
+    cancelled: result.cancelled,
+    timedOut,
+    timeout: options.timeout,
+  });
+  const { body, kept, noMatch } = shaped;
+
+  if (expanded) {
+    body.unshift(`jet  ${command}`);
+  }
+
+  record(journal, {
+    id,
+    at: Date.now(),
+    by: "agent",
+    mode,
+    chat: journal.chat,
+    cwd,
+    text: options.label ? shownText : command,
+    state: "ran",
+    exit: result.exitCode,
+    digest: digestOf(result.output),
+    // `cards.truncate` wrote `<dir>/cards/<id>.txt` above, so this row can
+    // link it.
+    out: kept.path ? { session, row: id } : null,
+    jet: expanded?.jet.name,
+  });
+
+  const about = result.cancelled
+    ? undefined
+    : await aboutFor(command, cwd, config);
+
+  return reply({
+    id,
+    mode,
+    text: shownText,
+    body,
+    isError: (result.exitCode !== 0 && !noMatch) || result.cancelled,
+    details: {
+      cwd,
+      exitCode: result.exitCode,
+      killed: result.cancelled,
+      ...(timedOut ? { timedOut } : {}),
+      ...(result.cancelled && !timedOut ? { cancelled: true } : {}),
+      ...(options.timeout === undefined ? {} : { timeout: options.timeout }),
+      truncated: kept.truncated,
+      jet: expanded?.jet.name,
+      ...(noMatch ? { noMatch: true } : {}),
+      ...(about ? { about } : {}),
+    },
+  });
 }

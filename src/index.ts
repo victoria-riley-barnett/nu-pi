@@ -2,27 +2,34 @@ import { join } from "node:path";
 import type {
   AgentToolResult,
   ExtensionAPI,
+  ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
-import {
-  type Component,
-  Container,
-  wrapTextWithAnsi,
-} from "@earendil-works/pi-tui";
+import type { Component } from "@earendil-works/pi-tui";
 import { Type } from "@sinclair/typebox";
+import { formatProblem } from "./answer";
+import { astOf } from "./ast";
 import {
-  CWD_STATE_FILE,
   cleanupTemporaryDirs,
+  cwdStatePathOf,
   describeCall,
   getStateDir,
-  headOf,
-  parseCall,
   readSavedCwd,
   runCall,
   sessionId,
+  shapeRun,
 } from "./calls";
-import { scopeOf } from "./nu";
-import { configFor, NuProcess } from "./process";
-import { CARD_FOLDER, Cards, Journal, pruneCards } from "./store";
+import { blankEntry, type CardTheme, layoutCard, type NuEntry } from "./entry";
+import { repairFor } from "./habits";
+import { aboutOf, aboutOfMany, scopeOf } from "./nu";
+import { configFor, NuProcess, type ToolUpdate } from "./process";
+import {
+  CARD_FOLDER,
+  Cards,
+  digestOf,
+  Journal,
+  pruneCards,
+  type ToolMode,
+} from "./store";
 
 export { CARD_MAX_BYTES, capCard } from "./answer";
 
@@ -41,78 +48,47 @@ export async function truncateBashToolOutput(
 
 const NU_TOOL = "nu";
 
-/** The collapsed row shows this many lines of an answer. */
-const PREVIEW_LINES = 8;
-/** One preview line stays within this many characters. */
-const PREVIEW_CHARS = 220;
+/** The line a call names: command for run-like modes, target otherwise. */
+function callTextOf(args: Record<string, unknown>) {
+  const mode = String(args.mode ?? "run");
 
-function clipPreviewLine(line: string) {
-  if (line.length <= PREVIEW_CHARS) {
-    return line;
-  }
-
-  return `${line.slice(0, 170)} … ${line.slice(-40)}`;
+  return mode === "describe" || mode === "outline"
+    ? String(args.target ?? "")
+    : String(args.command ?? "");
 }
 
-interface TimerState {
-  startedAt?: number;
-  endedAt?: number;
-  interval?: ReturnType<typeof setInterval>;
+/** The main command word a call runs, after any leading `cd` setup. */
+function commandNameOf(text: string) {
+  const line = text
+    .trim()
+    .replace(/^\s*cd\s+[^;\n]*(?:;|\n)\s*/, "")
+    .replace(/^[($^]+/, "");
+  const word = line.match(/^[A-Za-z_][\w-]*/)?.[0] ?? "";
+
+  return word;
 }
 
-/** Duration as `4.2s` below a minute, then `1m 30s`. */
-function formatDuration(ms: number) {
-  const seconds = ms / 1000;
-  if (seconds < 60) {
-    return `${seconds.toFixed(1)}s`;
-  }
+/** The name the call row shows: the command word, or the mode's own name. */
+function callLabelOf(args: Record<string, unknown>) {
+  const mode = String(args.mode ?? "run");
 
-  const total = Math.floor(seconds);
-  return `${Math.floor(total / 60)}m ${total % 60}s`;
+  return mode === "run" ? commandNameOf(callTextOf(args)) || "nu" : mode;
 }
 
-/** Elapsed and timeout, while running and once done. */
-function timingText(input: {
-  state: unknown;
-  durationMs?: number;
-  timeout?: number;
-  isPartial: boolean;
-  cancelled?: boolean;
-  timedOut?: boolean;
-  invalidate: () => void;
-}) {
-  const state = input.state as TimerState;
-
-  if (state.startedAt !== undefined && input.isPartial && !state.interval) {
-    state.interval = setInterval(input.invalidate, 1000);
-  }
-
-  if (!input.isPartial) {
-    state.endedAt ??= Date.now();
-    if (state.interval !== undefined) {
-      clearInterval(state.interval);
-      state.interval = undefined;
+/** Show the Nu directory in the footer when it differs from Pi's session cwd. */
+function showSavedCwd(ctx: ExtensionContext) {
+  const ui = (
+    ctx as {
+      ui?: { setStatus?: (key: string, text: string | undefined) => void };
     }
+  ).ui;
+
+  if (!ui?.setStatus) {
+    return;
   }
 
-  const elapsed =
-    !input.isPartial && input.durationMs !== undefined
-      ? input.durationMs
-      : state.startedAt !== undefined
-        ? (state.endedAt ?? Date.now()) - state.startedAt
-        : undefined;
-  const elapsedText = elapsed === undefined ? "" : formatDuration(elapsed);
-  const time =
-    elapsedText === ""
-      ? ""
-      : input.cancelled
-        ? `Cancelled after ${elapsedText}`
-        : input.timedOut
-          ? `Timed out after ${elapsedText}`
-          : `${input.isPartial ? "Elapsed" : "Took"} ${elapsedText}`;
-  const limit = input.timeout === undefined ? "" : `timeout ${input.timeout}s`;
-
-  return [time, limit].filter(Boolean).join(" · ");
+  const saved = readSavedCwd(cwdStatePathOf(ctx), ctx.cwd);
+  ui.setStatus("nu-cwd", saved === ctx.cwd ? undefined : `nu cwd: ${saved}`);
 }
 
 /** The answer's text, out of the tool result. */
@@ -120,64 +96,6 @@ function textOf(result: AgentToolResult<unknown>) {
   return result.content
     .map((part) => (part.type === "text" ? part.text : ""))
     .join("\n");
-}
-
-/** Lines without the terminal width's trailing padding, so HTML stays tight. */
-class NuText implements Component {
-  private text: string;
-  private readonly indent: string;
-  private cachedWidth = -1;
-  private cachedLines: readonly string[] = [];
-
-  constructor(text = "", indent = "") {
-    this.text = text;
-    this.indent = indent;
-  }
-
-  setText(text: string) {
-    if (text === this.text) {
-      return;
-    }
-
-    this.text = text;
-    this.cachedWidth = -1;
-  }
-
-  invalidate() {
-    this.cachedWidth = -1;
-  }
-
-  render(width: number) {
-    if (this.cachedWidth === width) {
-      return this.cachedLines;
-    }
-
-    this.cachedWidth = width;
-    this.cachedLines = wrapTextWithAnsi(
-      this.text.replace(/\t/g, "   "),
-      Math.max(1, width - this.indent.length),
-    ).map((line) => `${this.indent}${line}`);
-
-    return this.cachedLines;
-  }
-}
-
-interface Painter {
-  fg(
-    color:
-      | "accent"
-      | "toolTitle"
-      | "toolOutput"
-      | "text"
-      | "muted"
-      | "dim"
-      | "error"
-      | "warning"
-      | "success",
-    text: string,
-  ): string;
-  bold(text: string): string;
-  italic(text: string): string;
 }
 
 /** Drop blank lines at the ends, so a card has no wasted space below. */
@@ -196,39 +114,93 @@ function trimEmpty(lines: Array<string>) {
   return lines.slice(start, end);
 }
 
-/** One body line: problems stand out, hints and the line to copy read apart. */
-function paintLine(theme: Painter, line: string) {
-  const trimmed = line.trimStart();
+interface NuStack {
+  entries: Array<NuEntry>;
+  byId: Map<string, NuEntry>;
+  theme?: CardTheme;
+  summary?: string;
+  refresh?: () => void;
+}
 
-  if (trimmed.startsWith("(problem")) {
-    return theme.bold(theme.fg("error", line));
+class EmptyView implements Component {
+  invalidate() {}
+
+  render() {
+    return [];
   }
+}
 
-  if (trimmed.startsWith("(hint")) {
-    return theme.fg("warning", line);
+const EMPTY_VIEW = new EmptyView();
+
+/** The stack's one card: one summary, shared stages once, branches below. */
+class StackCard implements Component {
+  theme?: CardTheme;
+
+  constructor(readonly stack: NuStack) {}
+
+  invalidate() {}
+
+  render(width: number) {
+    return this.theme
+      ? layoutCard(this.stack.entries, width, this.theme, this.stack.summary)
+      : [];
   }
-
-  if (trimmed.startsWith("(line")) {
-    return theme.fg("success", line);
-  }
-
-  if (trimmed.startsWith("(thing") || trimmed.startsWith("(wanted")) {
-    return theme.fg("error", line);
-  }
-
-  if (trimmed.startsWith("(at")) {
-    return theme.fg("muted", line);
-  }
-
-  return theme.fg("text", line);
 }
 
 export { exitProblem, getStateDir, headOf } from "./calls";
 export { type Repair, repairFor, repairOf } from "./habits";
 
 export default function nuBashExtension(pi: ExtensionAPI) {
+  const stacks = new Map<string, NuStack>();
+  let liveStack: NuStack | undefined;
+
+  const newStack = (): NuStack => ({ entries: [], byId: new Map() });
+
+  const stackOf = (id: string) => {
+    let stack = stacks.get(id);
+    if (!stack) {
+      stack = liveStack ?? newStack();
+      stacks.set(id, stack);
+    }
+    return stack;
+  };
+
+  const entryOf = (stack: NuStack, id: string) => {
+    let entry = stack.byId.get(id);
+    if (!entry) {
+      entry = blankEntry(id);
+      stack.byId.set(id, entry);
+      stack.entries.push(entry);
+    }
+    return entry;
+  };
+
+  // A new message opens a stack; every call joins it as its arguments stream.
+  pi.on("message_start", (event) => {
+    const role = (event.message as { role?: string } | undefined)?.role;
+    if (role === "assistant" || role === "user") {
+      liveStack = newStack();
+    }
+  });
+
+  pi.on("tool_execution_start", (event) => {
+    const parent = (event as { parentToolCallId?: string }).parentToolCallId;
+    if (parent) {
+      return;
+    }
+    if (event.toolName !== NU_TOOL) {
+      liveStack = undefined;
+      return;
+    }
+    const stack = stackOf(event.toolCallId);
+    entryOf(stack, event.toolCallId);
+    stack.refresh?.();
+  });
+
   pi.on("session_start", (_, ctx) => {
     const dir = getStateDir(ctx);
+
+    showSavedCwd(ctx);
 
     // Old cards go, so a session folder does not grow without end.
     void pruneCards(dir).catch(() => null);
@@ -242,54 +214,120 @@ export default function nuBashExtension(pi: ExtensionAPI) {
   // A run with no session leaves a temporary state dir; it goes on the way out.
   pi.on("session_shutdown", () => {
     cleanupTemporaryDirs();
+    stacks.clear();
+    liveStack = undefined;
   });
 
   pi.registerTool({
     name: NU_TOOL,
     label: "nu",
-    description: "Run one Nushell line.",
-    promptSnippet: "Run Nushell in the current working directory",
-    promptGuidelines: [],
+    renderShell: "self",
+    description:
+      "Nushell actor, output nuon (cap), read tail for recall <id>, live parses.",
+    promptSnippet: "Run Nushell in the session directory",
+    promptGuidelines: [
+      "Write Nu, not Bash. Chain `;`, pipe `|`, bind `let x = ...`. Use `ls`, `open --raw`, `lines`, `where`, `select`, `from json`, `to nuon`; skip `cat`, `grep`, `sed`, `awk`.",
+      "`cd` persists. `mode: check` parses; no run. `timeout` stops slow calls.",
+      "Huge output stops at the inject cap. Run `recall <id>` for the whole card.",
+    ],
     parameters: Type.Object({
-      command: Type.String({ description: "The Nushell line." }),
+      command: Type.Optional(
+        Type.String({
+          description: "The Nushell line for run, check, or keep.",
+        }),
+      ),
+      mode: Type.Optional(
+        Type.Union(
+          [
+            Type.Literal("run"),
+            Type.Literal("check"),
+            Type.Literal("outline"),
+            Type.Literal("describe"),
+            Type.Literal("keep"),
+          ],
+          {
+            description:
+              "What the call does: run (default) executes the line, check parses it without running, outline lists the target path, describe inspects the target name, keep stores the line as jet keepName.",
+          },
+        ),
+      ),
+      target: Type.Optional(
+        Type.String({
+          description: "The path for outline, or the name for describe.",
+        }),
+      ),
+      keepName: Type.Optional(
+        Type.String({ description: "The jet name for a keep call." }),
+      ),
+      timeout: Type.Optional(
+        Type.Number({ description: "Seconds before the call stops." }),
+      ),
     }),
     renderCall(args, theme, context) {
-      const state = context.state as TimerState;
-      if (context.executionStarted && state.startedAt === undefined) {
-        state.startedAt = Date.now();
-        state.endedAt = undefined;
+      const id = context.toolCallId;
+      const stack = stackOf(id);
+      const entry = entryOf(stack, id);
+      if (context.executionStarted && entry.startedAt === undefined) {
+        entry.startedAt = Date.now();
+        entry.endedAt = undefined;
       }
-
-      const text =
-        context.lastComponent instanceof NuText
-          ? context.lastComponent
-          : new NuText();
-      const parsed = parseCall(String(args.command ?? ""));
-      const command = parsed.text.replace(/\s*\n\s*/g, " ; ");
-      const shown = context.expanded ? command : headOf(command);
+      const rawArgs = args as Record<string, unknown>;
       const tags: Array<string> = [];
-      if (parsed.timeout !== undefined) {
-        tags.push(theme.fg("muted", `timeout ${parsed.timeout}s`));
+      if (typeof rawArgs.timeout === "number") {
+        tags.push(theme.fg("muted", `timeout ${rawArgs.timeout}s`));
       }
-      if (parsed.mode === "keep") {
-        tags.push(theme.fg("accent", `keep ${parsed.keepName ?? ""}`.trim()));
-      } else if (parsed.mode !== "run") {
-        tags.push(theme.fg("warning", parsed.mode));
+      const keepName =
+        String(rawArgs.mode ?? "run") === "keep"
+          ? String(rawArgs.keepName ?? "").trim()
+          : "";
+      if (keepName !== "") {
+        tags.push(theme.fg("accent", keepName));
       }
-      const label = theme.bold(theme.fg("accent", "nu"));
-      const meta = tags.length > 0 ? `  ${tags.join("  ")}` : "";
-      const title =
-        shown === "" ? "" : theme.bold(theme.fg("toolTitle", shown));
+      entry.label = callLabelOf(rawArgs) || "nu";
+      entry.meta = tags.length > 0 ? `  ${tags.join("  ")}` : "";
+      entry.command = callTextOf(rawArgs).replace(/\s*\n\s*/g, " ; ");
+      entry.touch = () => stacks.get(id)?.refresh?.();
+      stack.theme = theme as unknown as CardTheme;
 
-      text.setText([`${label}${meta}`, title].filter(Boolean).join("  "));
+      if (
+        (context.argsComplete || context.executionStarted) &&
+        entry.stages === undefined
+      ) {
+        void astOf(entry.command, context.cwd)
+          .then((parsed) => {
+            const stages =
+              parsed?.term
+                .flat()
+                .map((stage) => stage.trim())
+                .filter(Boolean) ?? [];
+            if (stages.length > 0) {
+              entry.stages = stages;
+              stack.refresh?.();
+            }
+          })
+          .catch(() => null);
+      }
 
-      return text;
+      if (stack.entries[0]?.id === id) {
+        stack.refresh = () => context.invalidate();
+        const card =
+          context.lastComponent instanceof StackCard
+            ? context.lastComponent
+            : new StackCard(stack);
+
+        card.theme = stack.theme;
+
+        return card;
+      }
+
+      stack.refresh?.();
+
+      return EMPTY_VIEW;
     },
     renderResult(result, options, theme, context) {
-      const box =
-        context.lastComponent instanceof Container
-          ? context.lastComponent
-          : new Container();
+      const id = context.toolCallId;
+      const stack = stackOf(id);
+      const entry = entryOf(stack, id);
       const details = result.details as
         | {
             about?: string;
@@ -298,91 +336,103 @@ export default function nuBashExtension(pi: ExtensionAPI) {
             cancelled?: boolean;
           }
         | undefined;
-      const about = details?.about;
-      const [, ...rawBody] = textOf(result).split("\n");
-      const body = trimEmpty(rawBody);
-      const shown = options.expanded ? body : body.slice(0, PREVIEW_LINES);
+      if (details?.about) {
+        entry.about = details.about;
+      }
+      const lines = textOf(result).split("\n");
+      entry.body = trimEmpty(details ? lines.slice(1) : lines);
+      entry.expanded = options.expanded;
+      entry.hint = context.keyHint("app.tools.expand", "to expand");
+      entry.isPartial = options.isPartial;
+      entry.isError = context.isError;
+      entry.cancelled = Boolean(details?.cancelled);
+      entry.timedOut = Boolean(details?.timedOut);
+      entry.durationMs = context.durationMs;
+      if (!options.isPartial) {
+        entry.endedAt ??= Date.now();
+      }
+      entry.touch = () => stacks.get(id)?.refresh?.();
+      stack.theme = theme as unknown as CardTheme;
 
-      box.clear();
-
-      if (about) {
-        box.addChild(new NuText(theme.italic(theme.fg("muted", about)), "  "));
+      if (stack.entries[0]?.id === id) {
+        stack.refresh = () => context.invalidate();
+      } else {
+        stack.refresh?.();
       }
 
-      if (shown.length > 0) {
-        const lines = shown.map((line, index) => {
-          const clean = (
-            options.expanded ? line : clipPreviewLine(line)
-          ).replace(/\s+$/, "");
-          const painted = paintLine(theme, clean);
-
-          // A table header row reads better dim, above the rows it names.
-          return index === 0 && /^#\s/.test(clean.trimStart())
-            ? theme.fg("muted", clean)
-            : painted;
-        });
-
-        // A blank line keeps the body apart from the summary above it.
-        const text = about ? `\n${lines.join("\n")}` : lines.join("\n");
-
-        box.addChild(new NuText(text, "  "));
-      }
-
-      if (shown.length < body.length) {
-        const hint = context.keyHint("app.tools.expand", "to expand");
-        const rest = body.length - shown.length;
-
-        box.addChild(
-          new NuText(theme.fg("muted", `… ${rest} more lines, ${hint}`), "  "),
-        );
-      }
-
-      const timing = timingText({
-        state: context.state,
-        durationMs: context.durationMs,
-        timeout:
-          details?.timeout ??
-          parseCall(String(context.args?.command ?? "")).timeout,
-        isPartial: options.isPartial,
-        cancelled: details?.cancelled,
-        timedOut: details?.timedOut,
-        invalidate: () => context.invalidate(),
-      });
-
-      if (timing) {
-        const warning = details?.timedOut || details?.cancelled;
-        box.addChild(
-          new NuText(theme.fg(warning ? "warning" : "muted", timing), "  "),
-        );
-      }
-
-      box.invalidate();
-
-      return box;
+      return EMPTY_VIEW;
     },
     async execute(_toolCallId, params, signal, onUpdate, ctx) {
       const stateDir = getStateDir(ctx);
       const journal = new Journal(stateDir);
-      const cwdStatePath = join(stateDir, CWD_STATE_FILE);
+      const cwdStatePath = cwdStatePathOf(ctx);
       const cwd = readSavedCwd(cwdStatePath, ctx.cwd);
       const config = configFor(stateDir);
-      const call = parseCall((params.command ?? "").trim());
+      const mode = (params.mode ?? "run") as ToolMode;
+      const command = (params.command ?? "").trim();
+      const target = (params.target ?? "").trim();
+      const timeout = params.timeout;
       const id = journal.nextId();
 
-      if (call.mode === "describe") {
-        return describeCall(journal, { id, text: call.text, cwd, config });
+      if (mode === "describe") {
+        return describeCall(journal, { id, text: target, cwd, config });
       }
 
-      const label =
-        call.mode === "run" ? undefined : { mode: call.mode, text: call.text };
+      const labelText = mode === "outline" ? target : command;
+      const label = mode === "run" ? undefined : { mode, text: labelText };
       const line =
-        call.mode === "check"
-          ? `check ${JSON.stringify(call.text)}`
-          : call.mode === "keep"
-            ? `keep ${JSON.stringify(call.keepName ?? "")} ${JSON.stringify(call.text)}`
-            : call.text;
+        mode === "check"
+          ? `check ${JSON.stringify(command)}`
+          : mode === "keep"
+            ? `keep ${JSON.stringify(params.keepName ?? "")} ${JSON.stringify(command)}`
+            : mode === "outline"
+              ? target === ""
+                ? "outline"
+                : `outline ${JSON.stringify(target)}`
+              : command;
 
-      return runCall({
+      const runId = _toolCallId;
+      const stack = stackOf(runId);
+      const entry = entryOf(stack, runId);
+      entry.label = mode === "run" ? commandNameOf(command) || "nu" : mode;
+      entry.command = line.replace(/\s*\n\s*/g, " ; ");
+
+      // One projection over every call's forms in the stack.
+      const commands = stack.entries
+        .map((item) => item.command)
+        .filter((item) => item.trim() !== "");
+      if (commands.length > 0) {
+        void aboutOfMany(
+          commands,
+          stack.entries.map((item) => item.label),
+          cwd,
+          config,
+        )
+          .then((summary) => {
+            stack.summary = summary;
+            stack.refresh?.();
+          })
+          .catch(() => null);
+      }
+
+      // The same parsed summary a finished card shows, early enough to read
+      // while the call is still in motion.
+      if (mode === "run") {
+        void aboutOf(line, cwd, config)
+          .then((about) => {
+            if (about && entry.about !== about) {
+              entry.about = about;
+              entry.touch?.();
+            }
+          })
+          .catch(() => null);
+      }
+
+      const update = (part: ToolUpdate) => {
+        onUpdate?.(part);
+      };
+
+      const result = await runCall({
         journal,
         id,
         config,
@@ -392,45 +442,131 @@ export default function nuBashExtension(pi: ExtensionAPI) {
         dir: stateDir,
         session: sessionId(ctx),
         signal,
-        onUpdate,
-        timeout: call.timeout,
+        onUpdate: update,
+        ...(timeout === undefined ? {} : { timeout }),
         ...(label ? { label } : {}),
-        ...(call.mode === "check" ? { repairText: call.text } : {}),
+        ...(mode === "check" ? { repairText: command } : {}),
       });
+      showSavedCwd(ctx);
+
+      return result;
     },
   });
 
-  pi.on("user_bash", async (event, ctx) => {
+  pi.on("user_bash", async (_event, ctx) => {
     const dir = getStateDir(ctx);
-
-    try {
-      const journal = new Journal(dir);
-
-      journal.append({
-        id: journal.nextId(),
-        at: Date.now(),
-        by: "person",
-        mode: "run",
-        chat: journal.chat,
-        cwd: event.cwd,
-        text: event.command,
-        state: "ran",
-        // A person's own command is theirs to run; this side never sees its exit.
-        exit: -1,
-        // No card file backs this row, so there is nothing to link.
-        out: null,
-      });
-    } catch {
-      // The journal must never stop a person's command.
-    }
+    const config = configFor(dir);
+    const cwdStatePath = cwdStatePathOf(ctx);
+    const session = sessionId(ctx);
+    const run = new NuProcess({
+      config,
+      cwdStatePath,
+      cards: join(dir, CARD_FOLDER),
+      jets: new Journal(dir).jetsPath,
+    }).operations({ onCwd: () => showSavedCwd(ctx) });
 
     return {
-      operations: new NuProcess({
-        config: configFor(dir),
-        cwdStatePath: join(dir, CWD_STATE_FILE),
-        cards: join(dir, CARD_FOLDER),
-        jets: new Journal(dir).jetsPath,
-      }).operations(),
+      operations: {
+        exec: async (
+          command: string,
+          cwd: string,
+          options: Parameters<typeof run.exec>[2],
+        ) => {
+          const journal = new Journal(dir);
+          const id = journal.nextId();
+          const workCwd = readSavedCwd(cwdStatePath, cwd);
+          let exit = 1;
+          let waits: string | undefined;
+          let digest: string | undefined;
+          let out: { session: string; row: number } | null = null;
+          let recorded = false;
+
+          const remember = () => {
+            if (recorded) {
+              return;
+            }
+
+            recorded = true;
+
+            try {
+              const shared = {
+                id,
+                at: Date.now(),
+                by: "person" as const,
+                mode: "run" as const,
+                chat: journal.chat,
+                cwd,
+                text: command,
+                out,
+              };
+
+              journal.append(
+                waits === undefined
+                  ? {
+                      ...shared,
+                      state: "ran" as const,
+                      exit,
+                      ...(digest === undefined ? {} : { digest }),
+                    }
+                  : { ...shared, state: "waits" as const, waits },
+              );
+            } catch {
+              // The journal must never stop a person's command.
+            }
+          };
+
+          try {
+            const repair = await repairFor(command, workCwd, config);
+
+            if (repair) {
+              const text = formatProblem({
+                kind: repair.kind,
+                hint: repair.hints.join(" "),
+                line: repair.line,
+              });
+              options.onData(Buffer.from(`${text}\n`));
+              waits = repair.kind;
+              return { exitCode: 1 };
+            }
+
+            let raw = "";
+            const result = await run.exec(command, cwd, {
+              ...options,
+              onData: (data: Buffer) => {
+                raw += data.toString("utf-8");
+              },
+            });
+            const code = result.exitCode ?? 1;
+            const shaped = await shapeRun({
+              command,
+              cwd: workCwd,
+              config,
+              cards: new Cards(dir),
+              id,
+              output: raw,
+              exitCode: code,
+            });
+            const text = shaped.body.join("\n");
+
+            if (text !== "") {
+              options.onData(Buffer.from(`${text}\n`));
+            }
+
+            exit = shaped.noMatch ? 0 : code;
+            digest = digestOf(raw);
+            out = shaped.kept.path ? { session, row: id } : null;
+
+            return { exitCode: exit };
+          } catch (error) {
+            digest = digestOf(
+              error instanceof Error ? error.message : String(error),
+            );
+            throw error;
+          } finally {
+            remember();
+          }
+        },
+      },
     };
   });
 }

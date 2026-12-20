@@ -242,9 +242,9 @@ export async function scopeOf(cwd: string, config: string) {
   }
 }
 
-/** Short summaries: one sentence stays near 60 chars, the whole about near 120. */
-const SENTENCE_MAX = 60;
-const ABOUT_MAX = 120;
+/** Short summaries: one sentence stays near 100 chars, the whole about near 240. */
+const SENTENCE_MAX = 100;
+const ABOUT_MAX = 240;
 
 /** Cut at a word near `max`, so a summary never spills past its room. */
 function capText(text: string, max: number) {
@@ -352,9 +352,24 @@ function isAsideNote(sentence: string) {
   return /^(?:counterpart|opposite|alias|see also)\b/i.test(sentence);
 }
 
+/** Move a leading subordinate phrase to its main clause: "Given X, do Y." */
+function mainClause(text: string) {
+  const match = text.match(
+    /^(?:Given|When|If|While|For|To)\b[^,]*,\s*([\s\S]+)$/i,
+  );
+
+  if (!match) {
+    return text;
+  }
+
+  const tail = (match[1] ?? "").trim();
+
+  return tail === "" ? text : `${tail[0]?.toUpperCase() ?? ""}${tail.slice(1)}`;
+}
+
 /** One step shorter: keep the clause before a comma or joining word. */
 function condense(text: string) {
-  const clean = withoutAsides(text);
+  const clean = mainClause(withoutAsides(text));
   const cutPattern = /,\s|\s(?:and|or|but|if|when|that|which|while)\s/i;
   let offset = 0;
 
@@ -383,7 +398,8 @@ function condense(text: string) {
  * already says enough. A short head keeps the whole sentence.
  */
 function trimTrailingPhrase(text: string) {
-  const pattern = /\s(?:in|into|from|for|with|using|by|on|at)\s/gi;
+  const pattern =
+    /\s(?:based on|in|into|from|for|with|using|by|on|at|via|across|over|under|through)\s/gi;
   let last = -1;
 
   for (const match of text.matchAll(pattern)) {
@@ -400,53 +416,133 @@ function trimTrailingPhrase(text: string) {
   return words >= 4 ? `${head}.` : text;
 }
 
+/** Shorter words for phrases Nu repeats in long descriptions. */
+function brief(text: string) {
+  return text.replace(
+    /\b(?:the current working directory|the current directory|the working directory)\b/gi,
+    "directory",
+  );
+}
+
 /** One short sentence from nu's description. */
 function firstSentence(text: string) {
   const sentences = sentencesOf(text);
   const sentence =
     sentences.find((entry) => !isAsideNote(entry)) ?? sentences[0] ?? "";
 
-  return capText(condense(sentence), SENTENCE_MAX);
+  return capText(brief(trimTrailingPhrase(condense(sentence))), SENTENCE_MAX);
 }
 
-/** A form's Nu description, with the projected forms nested inside it. */
-interface Projection {
-  description: string;
-  forms: Array<Projection>;
+/** A value the semantic machine returns: Nu's words, or an unbound name. */
+type SemanticValue =
+  { kind: "text"; text: string } | { kind: "symbol"; name: string };
+
+/** A continuation frame: forms still to visit in one environment. */
+interface Frame {
+  forms: readonly Form[];
+  env: ReadonlyMap<string, string>;
 }
 
-/** Recurse over the parse; each combiner gives its Nu description. */
-function project(
-  forms: readonly Form[],
-  descriptions: ReadonlyMap<string, string>,
-): Array<Projection> {
-  return forms.map((form) => ({
-    description: descriptions.get(form.combiner) ?? "",
-    forms: project(form.forms, descriptions),
-  }));
+type Control =
+  | { kind: "forms"; forms: readonly Form[] }
+  | { kind: "form"; form: Form }
+  | { kind: "return" }
+  | { kind: "halt" };
+
+interface MachineState {
+  control: Control;
+  env: ReadonlyMap<string, string>;
+  kont: Array<Frame>;
+  values: Array<SemanticValue>;
 }
 
-/** Recurse over the projection; one sentence each, and a repeat stays once. */
-function shortView(projections: readonly Projection[]) {
-  const sentences: Array<string> = [];
-  const seen = new Set<string>();
+function lookup(name: string, env: ReadonlyMap<string, string>): SemanticValue {
+  const text = env.get(name);
 
-  const walk = (nodes: readonly Projection[]) => {
-    for (const node of nodes) {
-      const sentence = firstSentence(node.description);
+  return text === undefined ? { kind: "symbol", name } : { kind: "text", text };
+}
 
-      if (sentence !== "" && !seen.has(sentence)) {
-        seen.add(sentence);
-        sentences.push(sentence);
-      }
+/**
+ * One CEK step: control names the move, the environment binds a command to
+ * Nu's description, and the continuation keeps left-to-right order.
+ */
+function step(state: MachineState): MachineState {
+  const { control, env, kont, values } = state;
 
-      walk(node.forms);
+  if (control.kind === "forms") {
+    const [head, ...rest] = control.forms;
+
+    if (head === undefined) {
+      return { ...state, control: { kind: "return" } };
     }
+
+    return {
+      ...state,
+      control: { kind: "form", form: head },
+      kont: [...kont, { forms: rest, env }],
+    };
+  }
+
+  if (control.kind === "form") {
+    return {
+      ...state,
+      control: { kind: "return" },
+      kont: [...kont, { forms: control.form.forms, env }],
+      values: [...values, lookup(control.form.combiner, env)],
+    };
+  }
+
+  if (control.kind === "return") {
+    const frame = kont.at(-1);
+
+    if (!frame) {
+      return { ...state, control: { kind: "halt" } };
+    }
+
+    return {
+      ...state,
+      control: { kind: "forms", forms: frame.forms },
+      env: frame.env,
+      kont: kont.slice(0, -1),
+    };
+  }
+
+  return state;
+}
+
+/** Run the machine from forms to halt. */
+function evaluate(
+  forms: readonly Form[],
+  env: ReadonlyMap<string, string>,
+): Array<SemanticValue> {
+  let state: MachineState = {
+    control: { kind: "forms", forms },
+    env,
+    kont: [],
+    values: [],
   };
 
-  walk(projections);
+  while (state.control.kind !== "halt") {
+    state = step(state);
+  }
 
+  return state.values;
+}
+
+/** One value as a sentence: Nu's description condensed, or the unbound name. */
+function valueText(value: SemanticValue) {
+  if (value.kind === "symbol") {
+    return value.name === "" ? "" : `\`${value.name}\`.`;
+  }
+
+  return firstSentence(value.text);
+}
+
+/** Keep whole sentences that fit, so a view never ends in a cut fragment. */
+function fitSentences(input: readonly string[]) {
+  const sentences = [...input];
   const joined = () => sentences.join(" ");
+
   while (joined().length > ABOUT_MAX) {
     const shorter = sentences.map(trimTrailingPhrase);
 
@@ -457,7 +553,6 @@ function shortView(projections: readonly Projection[]) {
     sentences.splice(0, sentences.length, ...shorter);
   }
 
-  // Keep whole sentences that fit, so the view never ends in a cut fragment.
   const kept: Array<string> = [];
   let length = 0;
 
@@ -476,18 +571,54 @@ function shortView(projections: readonly Projection[]) {
     : capText(sentences[0] ?? "", ABOUT_MAX);
 }
 
+/** Render machine values, one sentence each, and a repeat stays once. */
+function semanticView(values: readonly SemanticValue[]) {
+  const sentences: Array<string> = [];
+  const seen = new Set<string>();
+
+  for (const value of values) {
+    const sentence = valueText(value);
+
+    if (sentence !== "" && !seen.has(sentence)) {
+      seen.add(sentence);
+      sentences.push(sentence);
+    }
+  }
+
+  return fitSentences(sentences);
+}
+
 /**
- * What the line does, projected from Nu descriptions only. Parse the line to
- * forms, give each combiner its description, then recurse on that projection
- * for the short view. A repeat stays once.
+ * The group's summary: the same projection over each call's about. A repeat
+ * stays once, a name the group's labels already say is left out, and the
+ * whole group fits the same room as one call.
  */
-export async function aboutOf(
-  command: string,
-  cwd: string,
-  config: string,
-): Promise<string | undefined> {
-  const forms = await formsOf(command, cwd);
-  const descriptions = new Map(
+export function summaryOf(
+  abouts: readonly (string | undefined)[],
+  labels: readonly string[] = [],
+) {
+  const sentences: Array<string> = [];
+  const seen = new Set(labels.map((label) => `\`${label}\`.`));
+
+  for (const about of abouts) {
+    for (const sentence of sentencesOf(about ?? "")) {
+      // `cd` is setup, not what the call does; the command row already shows it.
+      if (sentence === "Change directory." || /^`[^`]+`\.$/.test(sentence)) {
+        continue;
+      }
+      if (sentence !== "" && !seen.has(sentence)) {
+        seen.add(sentence);
+        sentences.push(sentence);
+      }
+    }
+  }
+
+  return sentences.length === 0 ? undefined : fitSentences(sentences);
+}
+
+/** The descriptions of the commands in scope, by name. */
+async function descriptionsAt(cwd: string, config: string) {
+  return new Map(
     (await scopeOf(cwd, config))
       .filter(
         (entry): entry is ScopeEntry & { description: string } =>
@@ -497,9 +628,43 @@ export async function aboutOf(
       )
       .map((entry) => [entry.name, entry.description]),
   );
-  const view = shortView(project(forms, descriptions));
+}
+
+/**
+ * What the line does, evaluated from Nu descriptions only. Parse the line to
+ * forms, evaluate them with a CEK machine, then render the semantic values.
+ */
+export async function aboutOf(
+  command: string,
+  cwd: string,
+  config: string,
+): Promise<string | undefined> {
+  const forms = await formsOf(command, cwd);
+  const descriptions = await descriptionsAt(cwd, config);
+  const view = semanticView(evaluate(forms, descriptions));
 
   return view === "" ? undefined : view;
+}
+
+/**
+ * The stack's summary, projected once from the merged forms of every call.
+ * Shared stages evaluate once, so the projection sees one program, not a list
+ * of already-projected sentences.
+ */
+export async function aboutOfMany(
+  commands: readonly string[],
+  labels: readonly string[],
+  cwd: string,
+  config: string,
+) {
+  const forms: Array<Form> = [];
+  for (const command of commands) {
+    forms.push(...(await formsOf(command, cwd)));
+  }
+  const descriptions = await descriptionsAt(cwd, config);
+  const view = semanticView(evaluate(forms, descriptions));
+
+  return view === "" ? undefined : summaryOf([view], labels);
 }
 
 /**

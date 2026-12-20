@@ -3,9 +3,28 @@ import { formatSize } from "@earendil-works/pi-coding-agent";
 /** A card over this size keeps its head and its tail instead of all of it. */
 export const CARD_MAX_BYTES = 2 * 1024 * 1024;
 
-/** The answer shown in the transcript stays this small; the card keeps the rest. */
-export const OUTPUT_MAX_BYTES = 4 * 1024;
-export const OUTPUT_MAX_LINES = 40;
+/** Default caps on the output injected into the model's context. */
+export const OUTPUT_MAX_BYTES = 8 * 1024;
+export const OUTPUT_MAX_LINES = 80;
+
+/** Read one positive integer from the environment, or use the default. */
+function envLimit(name: string, fallback: number) {
+  const raw = process.env[name]?.trim() ?? "";
+  if (!/^\d+$/.test(raw)) {
+    return fallback;
+  }
+
+  const value = Number(raw);
+  return value > 0 ? value : fallback;
+}
+
+/** The injection caps the user chose; read per call so changes apply. */
+export function maxInjected() {
+  return {
+    maxBytes: envLimit("NU_PI_MAX_BYTES", OUTPUT_MAX_BYTES),
+    maxLines: envLimit("NU_PI_MAX_LINES", OUTPUT_MAX_LINES),
+  };
+}
 
 /** One answer as it will be read: two ends, and what the caller kept. */
 export type Cut = {
@@ -202,6 +221,7 @@ export type Problem =
   // so this field keeps that name.
   | { kind: "usage"; message: string }
   | { kind: "timeout"; seconds: number }
+  | { kind: "cancelled" }
   | { kind: "truncated"; path: string; lines: string; bytes: string }
   | { kind: "exit"; code: number; wanted?: string };
 
@@ -261,6 +281,8 @@ function namedFields(problem: Problem): Array<string> {
       return [field("say", problem.message)];
     case "timeout":
       return [`(seconds ${problem.seconds})`];
+    case "cancelled":
+      return [];
     case "truncated":
       return [
         field("path", problem.path),
@@ -275,11 +297,11 @@ function namedFields(problem: Problem): Array<string> {
 
 /** One refusal, as the text the model reads. */
 export function formatProblem(problem: Problem) {
-  return [
-    `(problem ${problem.kind}`,
-    ...fields(problem).map((field) => `  ${field}`),
-    ")",
-  ].join("\n");
+  const lines = fields(problem).map((field) => `  ${field}`);
+
+  return lines.length === 0
+    ? `(problem ${problem.kind})`
+    : [`(problem ${problem.kind}`, ...lines, ")"].join("\n");
 }
 
 /** The `(near ...)` list, or nothing when the name is far from every other. */

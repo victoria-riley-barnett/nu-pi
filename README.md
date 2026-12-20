@@ -25,14 +25,18 @@ Adds `nu`, but leaves bash in place. To keep only Nushell, change your Pi config
 ```
 
 ## Usage
-- `nu <line>` runs a line and shows its value.
-- `nu check <line>` lints a Nu line.
-- `nu outline <path>` reads a path as structured rows.
-- `nu describe [name]` inspects a name, or lists the scope and commands.
-- `nu keep <name> <line>` stores a line as a jet.
-- `nu timeout <seconds>s <line>` stops the call after that many seconds.
+- `mode: run` (default) runs `command` in Nushell.
+- `mode: check` parses `command` without running it.
+- `mode: outline` reads the `target` path as structured rows.
+- `mode: describe` inspects the `target` name, or lists the scope.
+- `mode: keep` stores `command` as the jet `keepName`.
+- `timeout` (seconds) stops the call after that time.
+- A `!` line in Pi also runs in Nushell. Pi still labels its errors `Bash command failed`.
+- If a session folder moved, a leading `cd` resolves against the old folder. Other calls refuse with a clear message.
 
 ## Env Vars
+- `NU_PI_MAX_LINES`: max output lines injected into model context (default 80).
+- `NU_PI_MAX_BYTES`: max output bytes injected into model context (default 8192).
 - `NU_PI_USER_CONFIG`
 - This release still reads `PI_NU_USER_CONFIG`.
 

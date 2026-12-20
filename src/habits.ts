@@ -11,6 +11,8 @@ export interface Repair {
   kind: "bashism" | "parse";
   hints: Array<string>;
   line: string;
+  /** A fix obvious enough to apply in place on a run, with no refusal. */
+  auto?: boolean;
 }
 
 /**
@@ -25,6 +27,7 @@ interface Habit {
   hint: string;
   holds: (command: string, isProgram: ProgramOf) => boolean;
   fix: (command: string, isProgram: ProgramOf) => string;
+  auto?: boolean;
 }
 
 /** Whether one statement calls a program, as the scope answers it. */
@@ -195,6 +198,7 @@ function flagInPattern(command: string) {
 
 /** A stream dropped, a stream sent to a file, and both streams merged. */
 const DISCARD = /(^|\s)2>\s*(?:\/dev\/null|\$null)\b/;
+const ERR_DISCARD = /(^|\s)err>\s*(?:\/dev\/null|\$null)\b/;
 const ERR_FILE = /(^|\s)2>(?!\s*(?:\/dev\/null|\$null)\b)(?!&)\s*/;
 const OUT_FILE = /(^|\s)1>\s*/;
 const MERGE = /(^|\s)\d*>&\d+/;
@@ -210,7 +214,7 @@ export function programHeads(command: string) {
   for (const statement of statementsOf(command)) {
     const code = unquoted(statement.text);
 
-    if (!DISCARD.test(code) && !MERGE.test(code)) {
+    if (!DISCARD.test(code) && !ERR_DISCARD.test(code) && !MERGE.test(code)) {
       continue;
     }
 
@@ -279,6 +283,7 @@ function fixAppends(command: string) {
 const HABITS: ReadonlyArray<Habit> = [
   {
     hint: "Pipe both streams with `out+err>|`. Put no space before `|`.",
+    auto: true,
     holds: (command, isProgram) =>
       statementsOf(command).some(
         (statement) =>
@@ -297,6 +302,7 @@ const HABITS: ReadonlyArray<Habit> = [
   },
   {
     hint: "An internal command has no stderr redirect. Drop `2>&1`.",
+    auto: true,
     holds: (command, isProgram) =>
       statementsOf(command).some(
         (statement) =>
@@ -315,6 +321,7 @@ const HABITS: ReadonlyArray<Habit> = [
   },
   {
     hint: "Both streams arrive on their own. Drop `2>&1`.",
+    auto: true,
     holds: (command) =>
       statementsOf(command).some(
         (statement) =>
@@ -331,6 +338,7 @@ const HABITS: ReadonlyArray<Habit> = [
   },
   {
     hint: "An internal command has no stderr redirect. `do -i { … }` runs it quietly.",
+    auto: true,
     holds: (command, isProgram) =>
       statementsOf(command).some(
         (statement) =>
@@ -349,6 +357,7 @@ const HABITS: ReadonlyArray<Habit> = [
   },
   {
     hint: "A program's stderr goes to `err>`, as in `^cmd err> /dev/null`.",
+    auto: true,
     holds: (command, isProgram) =>
       statementsOf(command).some(
         (statement) =>
@@ -364,13 +373,35 @@ const HABITS: ReadonlyArray<Habit> = [
       }),
   },
   {
+    hint: "An internal command has no stderr redirect. `do -i { … }` runs it quietly.",
+    auto: true,
+    holds: (command, isProgram) =>
+      statementsOf(command).some(
+        (statement) =>
+          ERR_DISCARD.test(unquoted(statement.text)) &&
+          !isProgram(statement.text),
+      ),
+    fix: (command, isProgram) =>
+      perStatement(command, (statement) => {
+        const found = spanIn(statement, ERR_DISCARD);
+
+        if (!found || isProgram(statement)) {
+          return statement;
+        }
+
+        return `do -i { ${cutSpan(statement, found.index ?? 0, spanEnd(found))} }`;
+      }),
+  },
+  {
     hint: "Name stdout with `out>`, not `1>`.",
+    auto: true,
     holds: (command) => OUT_FILE.test(unquoted(command)),
     fix: (command) =>
       rewrite(command, (code) => code.replace(/(^|\s)1>\s*/g, "$1out> ")),
   },
   {
     hint: "Name stderr with `err>`, not `2>`.",
+    auto: true,
     holds: (command) => ERR_FILE.test(unquoted(command)),
     fix: (command) =>
       rewrite(command, (code) =>
@@ -555,6 +586,7 @@ export function repairOf(
     kind: "bashism",
     hints: held.map((habit) => habit.hint),
     line: held.reduce((line, habit) => habit.fix(line, isProgram), command),
+    auto: held.every((habit) => habit.auto === true),
   };
 }
 

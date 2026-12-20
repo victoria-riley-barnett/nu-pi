@@ -75,7 +75,7 @@ describe("the saved directory of the last call", () => {
     return call;
   }
 
-  function run(command: string, cwd: string) {
+  function run(command: string, cwd: string, id = "spec-session") {
     const child = new FakeChildProcess();
     vi.mocked(spawn).mockImplementation(() => {
       queueMicrotask(() => {
@@ -92,7 +92,10 @@ describe("the saved directory of the last call", () => {
       undefined,
       {
         cwd,
-        sessionManager: { getSessionDir: () => sessionDir },
+        sessionManager: {
+          getSessionDir: () => sessionDir,
+          getSessionId: () => id,
+        },
       } as unknown as ExtensionToolContext,
     );
   }
@@ -101,7 +104,7 @@ describe("the saved directory of the last call", () => {
     const saved = await mkdtemp(join(tmpdir(), "nu-cwd-saved-"));
 
     try {
-      await writeFile(join(sessionDir, "nu-cwd"), saved);
+      await writeFile(join(sessionDir, "nu-cwd-spec-session"), saved);
       await run("print 1", "/tmp");
 
       const [, , options] = lastSpawnCall();
@@ -109,6 +112,21 @@ describe("the saved directory of the last call", () => {
       expect((options as { cwd: string }).cwd).toBe(saved);
     } finally {
       await rm(saved, { recursive: true, force: true });
+    }
+  });
+
+  it("does not read a directory saved by another session", async () => {
+    const other = await mkdtemp(join(tmpdir(), "nu-cwd-other-"));
+
+    try {
+      await writeFile(join(sessionDir, "nu-cwd-other-session"), other);
+      await run("print 1", "/tmp", "this-session");
+
+      const [, , options] = lastSpawnCall();
+
+      expect((options as { cwd: string }).cwd).toBe("/tmp");
+    } finally {
+      await rm(other, { recursive: true, force: true });
     }
   });
 });

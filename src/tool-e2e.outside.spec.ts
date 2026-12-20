@@ -58,10 +58,12 @@ describe("nushell tool calls", () => {
     return textOf(result).split("\n").slice(1).join("\n");
   }
 
-  function run(command: string, cwd = sessionDir) {
+  function run(command: string | Record<string, unknown>, cwd = sessionDir) {
+    const params =
+      typeof command === "string" ? { command } : (command as object);
     return tool.execute(
       "spec",
-      { command } as Parameters<RegisteredTool["execute"]>[1],
+      params as Parameters<RegisteredTool["execute"]>[1],
       undefined,
       undefined,
       {
@@ -143,14 +145,45 @@ describe("nushell tool calls", () => {
     expect(hits).toHaveLength(1);
   }, 30_000);
 
+  it("names every form, including a setup cd", async () => {
+    const result = await run("cd .; ls | select name");
+    const about = (result.details as { about?: string }).about ?? "";
+
+    expect(about).toContain("Change directory.");
+    expect(about).toContain("List the filenames.");
+  }, 30_000);
+
+  it("names an external command the scope has no description for", async () => {
+    const result = await run("cd .; ^false");
+    const about = (result.details as { about?: string }).about ?? "";
+
+    expect(about).toContain("Change directory.");
+    expect(about).toContain("`false`.");
+  }, 30_000);
+
   it("keeps whole sentences when the about is full", async () => {
     const result = await run(
       "let a = (ls | select name); $a | first 1 | to md",
     );
     const about = (result.details as { about?: string }).about ?? "";
 
-    expect(about.length).toBeLessThanOrEqual(120);
+    expect(about.length).toBeLessThanOrEqual(240);
     expect(about.endsWith(".")).toBe(true);
+    expect(about).not.toContain("…");
+  }, 30_000);
+
+  it("takes the main clause of a description", async () => {
+    const result = await run("ls | columns");
+    const about = (result.details as { about?: string }).about ?? "";
+
+    expect(about).toContain("Produce a list of its columns' names.");
+  }, 30_000);
+
+  it("drops a trailing phrase instead of cutting a sentence", async () => {
+    const result = await run('glob "*.md" | length');
+    const about = (result.details as { about?: string }).about ?? "";
+
+    expect(about).toContain("Creates a list of files and/or folders.");
     expect(about).not.toContain("…");
   }, 30_000);
 
@@ -243,6 +276,25 @@ describe("nushell tool calls", () => {
     expect(answerOf(result)).toBe("/private/tmp");
   }, 30_000);
 
+  it("ignores a stale PWD inherited from the host", async () => {
+    const saved = process.env.PWD;
+    process.env.PWD = "/nonexistent/nu-pi-pwd";
+
+    try {
+      const result = await run("pwd");
+
+      expect(result.isError).toBe(false);
+      expect(answerOf(result)).toBeTruthy();
+      expect(answerOf(result)).not.toContain("PWD points");
+    } finally {
+      if (saved === undefined) {
+        delete process.env.PWD;
+      } else {
+        process.env.PWD = saved;
+      }
+    }
+  }, 30_000);
+
   it("runs an alias from the person's own config, under either name", async () => {
     const config = join(sessionDir, "user-config.nu");
     await writeFile(config, "alias hello = echo hello\n");
@@ -271,25 +323,20 @@ describe("nushell tool calls", () => {
     }
   }, 30_000);
 
-  it("refuses a bash habit with the line to copy", async () => {
+  it("fixes a bash habit in place and runs the line", async () => {
     const result = await run("ls /nope 2>/dev/null");
 
-    expect(result.isError).toBe(true);
-    expect(textOf(result)).toContain("(problem bashism");
-
-    // The line handed back is the answer, so it is a line a session can run:
-    // the error the habit swallowed stays swallowed, and the call is no error.
-    const line = textOf(result).match(/\(line "(.+)"\)/)?.[1];
-
-    expect(line).toBeTruthy();
-    expect((await run(line ?? "")).isError).toBe(false);
+    expect(result.isError).toBe(false);
+    expect(textOf(result)).not.toContain("(problem ");
+    // The answer names the line nu ran, so the fix stays visible.
+    expect(textOf(result)).toContain("do -i { ls /nope }");
   }, 30_000);
 
   it("says what a line means and runs nothing", async () => {
     const file = join(sessionDir, "keep.txt");
     await writeFile(file, "here");
 
-    const result = await run(`check "rm ${file}"`);
+    const result = await run({ mode: "check", command: `rm ${file}` });
 
     expect(textOf(result)).toMatch(/^nu:1 {2}check {2}/);
     expect(answerOf(result)).toContain("count: 1");
@@ -298,14 +345,14 @@ describe("nushell tool calls", () => {
   }, 30_000);
 
   it("answers a name from the scope it would run in", async () => {
-    const result = await run("describe open");
+    const result = await run({ mode: "describe", target: "open" });
 
     expect(answerOf(result)).toContain('(name "open")');
     expect(answerOf(result)).toContain("(command open");
   }, 30_000);
 
   it("answers a wrong name with its neighbours, and not as an error", async () => {
-    const result = await run("describe opne");
+    const result = await run({ mode: "describe", target: "opne" });
 
     expect(result.isError).toBe(false);
     expect(answerOf(result)).toContain("(problem unbound");
@@ -313,7 +360,7 @@ describe("nushell tool calls", () => {
   }, 30_000);
 
   it("answers a name with its signature, an example, and the page to read next", async () => {
-    const result = await run("describe sort-by");
+    const result = await run({ mode: "describe", target: "sort-by" });
     const answer = answerOf(result);
 
     expect(answer).toContain("(sig ");
@@ -324,7 +371,7 @@ describe("nushell tool calls", () => {
   }, 30_000);
 
   it("answers a program that is not in the scope by where it sits", async () => {
-    const result = await run("describe nu");
+    const result = await run({ mode: "describe", target: "nu" });
     const answer = answerOf(result);
 
     expect(answer).toContain("(external nu (at ");
@@ -332,7 +379,7 @@ describe("nushell tool calls", () => {
   }, 60_000);
 
   it("answers a word with the names that mention it", async () => {
-    const result = await run("describe closure");
+    const result = await run({ mode: "describe", target: "closure" });
     const answer = answerOf(result);
 
     expect(answer).toContain('(describe "closure")');
@@ -350,7 +397,7 @@ describe("nushell tool calls", () => {
   }, 30_000);
 
   it("lists the tool's own commands through describe", async () => {
-    const result = await run("describe");
+    const result = await run({ mode: "describe" });
     const answer = answerOf(result);
 
     expect(result.isError).toBe(false);
@@ -360,7 +407,7 @@ describe("nushell tool calls", () => {
   }, 30_000);
 
   it("describes one tool command like any Nu name", async () => {
-    const result = await run("describe outline");
+    const result = await run({ mode: "describe", target: "outline" });
     const answer = answerOf(result);
 
     expect(result.isError).toBe(false);
@@ -373,14 +420,30 @@ describe("nushell tool calls", () => {
     await mkdir(join(sessionDir, "notes"), { recursive: true });
     await writeFile(join(sessionDir, "notes", "a.md"), "# A");
 
-    const result = await run('outline "notes"');
+    const result = await run({ mode: "outline", target: "notes" });
 
     expect(answerOf(result)).toContain("a.md");
     expect(answerOf(result)).toMatch(/\d+b \d{4}-\d{2}-\d{2}/);
   }, 30_000);
 
+  it("answers nupi and nu-pi with help, not an unknown command", async () => {
+    for (const command of ["nupi", "nu-pi help"]) {
+      const result = await run(command);
+      const about = (result.details as { about?: string }).about ?? "";
+
+      expect(result.isError).toBe(false);
+      expect(answerOf(result)).toContain("shell commands:");
+      expect(answerOf(result)).toContain("describe");
+      expect(about).toContain("Show nu-pi help.");
+    }
+  }, 30_000);
+
   it("keeps a line as a jet, then calls it by its name", async () => {
-    const kept = await run("keep count-files ls | length");
+    const kept = await run({
+      mode: "keep",
+      keepName: "count-files",
+      command: "ls | length",
+    });
     expect(answerOf(kept)).toContain("jet: count-files");
 
     const called = await run("count-files");

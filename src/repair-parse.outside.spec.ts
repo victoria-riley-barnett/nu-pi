@@ -39,6 +39,8 @@ const HABITS: ReadonlyArray<{
   { line: "ls 2> err.txt", runs: true },
   { line: "ls /nope 2>/dev/null", runs: true, silent: true },
   { line: "ls x 2>$null", runs: true, silent: true },
+  { line: "ls /nope err> /dev/null", runs: true, silent: true },
+  { line: "ls x err> $null", runs: true, silent: true },
   { line: "^printf hi 2>/dev/null", runs: true },
   { line: "^printf hi 2>$null", runs: true },
   // A bare program, with no `^` and no `/`: only the scope says what it is.
@@ -84,10 +86,12 @@ function toolFor(dir: string) {
 
   nuBashExtension(api);
 
-  const run = (command: string) =>
+  const run = (command: string | Record<string, unknown>) =>
     (tools.get("nu") as RegisteredTool).execute(
       "spec",
-      { command } as Parameters<RegisteredTool["execute"]>[1],
+      (typeof command === "string" ? { command } : command) as Parameters<
+        RegisteredTool["execute"]
+      >[1],
       undefined,
       undefined,
       {
@@ -119,7 +123,7 @@ describe("a repair is a line nu reads", () => {
       expect(repair).not.toBeNull();
 
       const answer = textOf(
-        await tool.run(`check ${JSON.stringify(repair?.line ?? "")}`),
+        await tool.run({ mode: "check", command: repair?.line ?? "" }),
       );
 
       expect({ line: repair?.line, ok: answer.includes("ok: true") }).toEqual({
@@ -140,6 +144,27 @@ describe("a repair is a line nu reads", () => {
 
     expect(repair?.line).toContain("err>");
     expect(repair?.line).not.toContain("do -i");
+  }, 60_000);
+
+  it("keeps a program's own `err>` redirect", async () => {
+    // `err>` is nu's own form and `^printf` is a program, so no habit applies.
+    const repair = await repairFor(
+      "^printf hi err> /dev/null",
+      dir,
+      configFor(dir),
+    );
+
+    expect(repair).toBeNull();
+  }, 60_000);
+
+  it("gives an internal command `do -i` for a bare `err>` drop", async () => {
+    const repair = await repairFor(
+      "ls nope err> /dev/null",
+      dir,
+      configFor(dir),
+    );
+
+    expect(repair?.line).toBe("do -i { ls nope }");
   }, 60_000);
 
   it("names the parse fix for a variable path", async () => {

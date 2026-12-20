@@ -211,7 +211,7 @@ async function wrapLoopBodies(statement: string, render: string) {
   for (const inner of parsed.statements) {
     const nested = await wrapLoopBodies(inner, render);
     parts.push(
-      isDeclaration(nested) ? nested : `(${nested}) | ${render} | print`,
+      isDeclaration(nested) ? nested : `(${nested}) | ${render} | print $in`,
     );
   }
 
@@ -249,7 +249,7 @@ export async function wrapStatements(
     const withBody = await wrapLoopBodies(statement, render);
     const line = isDeclaration(withBody)
       ? withBody
-      : `(${withBody}) | ${render} | print`;
+      : `(${withBody}) | ${render} | print $in`;
 
     wrapped.push(save === "" ? line : `${line}\n${save}`);
   }

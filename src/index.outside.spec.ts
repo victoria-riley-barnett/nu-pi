@@ -58,6 +58,48 @@ describe("truncateBashToolOutput", () => {
     await expect(readFile(expectedPath, "utf-8")).resolves.toBe(output);
   });
 
+  it("reads the inject cap from the user's env, per call", async () => {
+    tempDir = await mkdtemp(join(tmpdir(), "nu-tool-cwd-"));
+    stateDir = await mkdtemp(join(tmpdir(), "nu-tool-state-"));
+    const lines = Array.from({ length: 200 }, (_, i) => `${i}`);
+    const output = lines.join("\n");
+    const savedLines = process.env.NU_PI_MAX_LINES;
+    const savedBytes = process.env.NU_PI_MAX_BYTES;
+    process.env.NU_PI_MAX_LINES = "4";
+    process.env.NU_PI_MAX_BYTES = "200";
+
+    try {
+      const small = await truncateBashToolOutput(output, {
+        cwd: tempDir,
+        dir: stateDir,
+        name: "9",
+      });
+      expect(small.truncated).toBe(true);
+      expect(small.output.split("\n").length).toBeLessThanOrEqual(6);
+      expect(small.output).toContain("recall 9");
+
+      process.env.NU_PI_MAX_LINES = "500";
+      process.env.NU_PI_MAX_BYTES = "20000";
+      const big = await truncateBashToolOutput(output, {
+        cwd: tempDir,
+        dir: stateDir,
+        name: "10",
+      });
+      expect(big.truncated).toBe(false);
+    } finally {
+      if (savedLines === undefined) {
+        delete process.env.NU_PI_MAX_LINES;
+      } else {
+        process.env.NU_PI_MAX_LINES = savedLines;
+      }
+      if (savedBytes === undefined) {
+        delete process.env.NU_PI_MAX_BYTES;
+      } else {
+        process.env.NU_PI_MAX_BYTES = savedBytes;
+      }
+    }
+  });
+
   it("keeps a short answer as a card too, so recall can give it back", async () => {
     tempDir = await mkdtemp(join(tmpdir(), "nu-tool-cwd-"));
     stateDir = await mkdtemp(join(tmpdir(), "nu-tool-state-"));
@@ -83,9 +125,11 @@ describe("truncateBashToolOutput", () => {
 describe("a run call", () => {
   let tool: RegisteredTool;
   let sessionDir: string;
+  let handlers: Map<string, (event: unknown, ctx: unknown) => unknown>;
 
   beforeEach(async () => {
     const tools = new Map<string, RegisteredTool>();
+    handlers = new Map();
     const api = {
       events: { emit: vi.fn() },
       registerCommand: vi.fn(),
@@ -93,7 +137,12 @@ describe("a run call", () => {
         tools.set(entry.name, entry);
       },
       registerShortcut: vi.fn(),
-      on: vi.fn(),
+      on: (
+        name: string,
+        handler: (event: unknown, ctx: unknown) => unknown,
+      ) => {
+        handlers.set(name, handler);
+      },
     } as unknown as ExtensionAPI;
 
     nuBashExtension(api);
@@ -105,10 +154,12 @@ describe("a run call", () => {
     await rm(sessionDir, { recursive: true, force: true });
   });
 
-  function run(command: string) {
+  function run(command: string | Record<string, unknown>) {
+    const params =
+      typeof command === "string" ? { command } : (command as object);
     return tool.execute(
       "spec",
-      { command } as Parameters<RegisteredTool["execute"]>[1],
+      params as Parameters<RegisteredTool["execute"]>[1],
       undefined,
       undefined,
       {
@@ -142,18 +193,23 @@ describe("a run call", () => {
 
   it("sends stdout to the file the line names for stdout", async () => {
     // A repair that swaps the two words still parses, so only the file tells.
-    // The call refuses first; the line it hands back is the one a session runs.
-    const refusal = await run("1 + 1 1> out.txt");
-    const line = textOf(refusal).match(/\(line "(.+)"\)/)?.[1];
+    // The run fixes the habit and runs the corrected line in the same call.
+    const result = await run("1 + 1 1> out.txt");
 
-    expect(refusal.isError).toBe(true);
-    expect(line).toBeTruthy();
-
-    await run(line ?? "");
+    expect(result.isError).toBe(false);
+    expect(textOf(result)).not.toContain("(problem bashism");
 
     await expect(readFile(join(sessionDir, "out.txt"), "utf-8")).resolves.toBe(
       "2",
     );
+  }, 30_000);
+
+  it("still refuses a bash habit that is not an obvious rewrite", async () => {
+    const result = await run("1 + 1 && print hi");
+
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toContain("(problem bashism");
+    expect(textOf(result)).toContain('(line "1 + 1 ; print hi")');
   }, 30_000);
 
   it("runs a reassignment of a mutable variable", async () => {
@@ -167,11 +223,11 @@ describe("a run call", () => {
     expect(answerOf(await run('print "a && b"'))).toBe("a && b");
   }, 30_000);
 
-  it("reads the words after a repeated mode word as the path", async () => {
+  it("reads a path through outline without running it", async () => {
     await mkdir(join(sessionDir, "src"), { recursive: true });
     await writeFile(join(sessionDir, "src", "one.nu"), "let a = 1\n");
 
-    const text = textOf(await run("outline src"));
+    const text = textOf(await run({ mode: "outline", target: "src" }));
 
     expect(text).not.toContain("(problem missing");
     expect(text).toContain("one.nu");
@@ -184,6 +240,155 @@ describe("a run call", () => {
 
     expect(answerOf(result)).toBe("hi");
     expect(textOf(result)).not.toContain("(problem bashism");
+  }, 30_000);
+
+  it("keeps a person's ! cd for the next ! line", async () => {
+    const handler = handlers.get("user_bash");
+    expect(handler).toBeTruthy();
+    const setStatus = vi.fn();
+    const ctx = {
+      cwd: sessionDir,
+      ui: { setStatus },
+      sessionManager: { getSessionDir: () => sessionDir },
+    } as unknown as ExtensionToolContext;
+
+    type LineOperations = {
+      exec: (
+        command: string,
+        cwd: string,
+        options: {
+          onData: (data: Buffer) => void;
+          env: Record<string, string>;
+        },
+      ) => Promise<{ exitCode: number }>;
+    };
+
+    async function line(command: string) {
+      const event = await handler?.({ command, cwd: sessionDir }, ctx);
+      const operations = (event as { operations?: LineOperations } | undefined)
+        ?.operations;
+      if (!operations) {
+        throw new Error("no bash operations");
+      }
+
+      let out = "";
+      const result = await operations.exec(command, sessionDir, {
+        onData: (data: Buffer) => {
+          out += data.toString("utf-8");
+        },
+        env: {},
+      });
+
+      return { out, exitCode: result.exitCode };
+    }
+
+    expect((await line("cd /tmp")).exitCode).toBe(0);
+    const pwd = await line("pwd");
+
+    expect(pwd.out.trim()).toBe("/private/tmp");
+    expect(setStatus).toHaveBeenCalledWith("nu-cwd", "nu cwd: /private/tmp");
+
+    const rows = (await readFile(join(sessionDir, "nu-journal.nuon"), "utf-8"))
+      .split("\n")
+      .filter(Boolean)
+      .map(
+        (row) =>
+          JSON.parse(row) as { by?: string; exit?: number; text?: string },
+      )
+      .filter((row) => row.by === "person");
+
+    expect(rows.at(-1)).toMatchObject({ text: "pwd", exit: 0 });
+  }, 30_000);
+
+  it("gives a person's ! line the same habit hint as the nu tool", async () => {
+    const handler = handlers.get("user_bash");
+    const ctx = {
+      cwd: sessionDir,
+      ui: { setStatus: vi.fn() },
+      sessionManager: {
+        getSessionDir: () => sessionDir,
+        getSessionId: () => "person-session",
+      },
+    } as unknown as ExtensionToolContext;
+    const event = await handler?.(
+      { command: "pnpm test && pnpm lint", cwd: sessionDir },
+      ctx,
+    );
+    const operations = (
+      event as {
+        operations?: {
+          exec: (
+            command: string,
+            cwd: string,
+            options: {
+              onData: (data: Buffer) => void;
+              env: Record<string, string>;
+            },
+          ) => Promise<{ exitCode: number }>;
+        };
+      }
+    )?.operations;
+
+    if (!operations) {
+      throw new Error("no bash operations");
+    }
+
+    let out = "";
+    const result = await operations.exec("pnpm test && pnpm lint", sessionDir, {
+      onData: (data: Buffer) => {
+        out += data.toString("utf-8");
+      },
+      env: {},
+    });
+
+    expect(result.exitCode).toBe(1);
+    expect(out).toContain("(problem bashism");
+    expect(out).toContain("pnpm test ; pnpm lint");
+  }, 30_000);
+
+  it("formats a failed ! line as a nu problem", async () => {
+    const handler = handlers.get("user_bash");
+    const ctx = {
+      cwd: sessionDir,
+      ui: { setStatus: vi.fn() },
+      sessionManager: {
+        getSessionDir: () => sessionDir,
+        getSessionId: () => "person-session",
+      },
+    } as unknown as ExtensionToolContext;
+    const event = await handler?.(
+      { command: "notacommand", cwd: sessionDir },
+      ctx,
+    );
+    const operations = (
+      event as {
+        operations?: {
+          exec: (
+            command: string,
+            cwd: string,
+            options: {
+              onData: (data: Buffer) => void;
+              env: Record<string, string>;
+            },
+          ) => Promise<{ exitCode: number }>;
+        };
+      }
+    )?.operations;
+
+    if (!operations) {
+      throw new Error("no bash operations");
+    }
+
+    let out = "";
+    await operations.exec("notacommand", sessionDir, {
+      onData: (data: Buffer) => {
+        out += data.toString("utf-8");
+      },
+      env: {},
+    });
+
+    expect(out).toContain("(problem nu");
+    expect(out).toContain("notacommand");
   }, 30_000);
 
   it("answers a parse fix with the line to copy, and records the row as waiting", async () => {
@@ -216,7 +421,10 @@ describe("a run call", () => {
   it("answers a bash habit under check, and records the row as waiting", async () => {
     // A check runs nothing, so the refusal is the whole answer: the same one a
     // run gives, with the line to copy.
-    const result = await run("check pnpm test && pnpm lint");
+    const result = await run({
+      mode: "check",
+      command: "pnpm test && pnpm lint",
+    });
 
     expect(result.isError).toBe(true);
     expect(answerOf(result)).toContain("(problem bashism");
@@ -250,11 +458,22 @@ describe("a run call", () => {
     expect(answer).not.toContain("do -i {");
   }, 30_000);
 
-  it("names the code for a failed line with no output", async () => {
+  it("keeps a search with no match quiet, not a failed call", async () => {
     // A real search over a real file that holds no match: exit 1, no output.
     await writeFile(join(sessionDir, "notes.txt"), "a\nb\n");
 
-    const answer = answerOf(await run("^grep zzz notes.txt"));
+    for (const command of ["^grep zzz notes.txt", "^rg zzz notes.txt"]) {
+      const result = await run(command);
+      const answer = answerOf(result);
+
+      expect(result.isError).toBe(false);
+      expect(answer).toBe("");
+      expect(answer).not.toContain("(problem exit");
+    }
+  }, 30_000);
+
+  it("names the code for a failed line with no output", async () => {
+    const answer = answerOf(await run("^false"));
 
     expect(answer).toContain("(problem exit");
     expect(answer).toContain("(code 1)");

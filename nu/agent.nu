@@ -10,6 +10,7 @@ use lib-outline.nu *
 use lib-check.nu *
 use lib-keep.nu *
 use lib-timeout.nu *
+use lib-nupi.nu *
 
 # The bytes a lone hex literal stands for, or null. `first` slices an external's
 # byte stream into bytes, and `to nuon` writes those bytes as `0x[…]`.
