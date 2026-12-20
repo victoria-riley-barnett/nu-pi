@@ -69,6 +69,18 @@ describe("a card in a thin pane", () => {
     expect(lines.split(/\s+/).join(" ")).toContain(command);
   });
 
+  it("keeps a collapsed card short: eight lines and clipped long lines", () => {
+    const body = Array.from({ length: 20 }, (_, index) => `row ${index}`);
+    body.push("x".repeat(500));
+    const lines = plain(
+      layoutCard([entryOf({ command: "ls", body })], 320, theme),
+    );
+
+    expect(lines).toHaveLength(1 + 8 + 1);
+    expect(lines[lines.length - 2]?.length).toBeLessThan(260);
+    expect(lines[lines.length - 1]).toContain("13 more lines");
+  });
+
   it("drops the timing below the head when the width cannot hold both", () => {
     const entry = entryOf({
       command: "ls",

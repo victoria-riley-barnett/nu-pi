@@ -237,19 +237,11 @@ export default function nuBashExtension(pi: ExtensionAPI) {
         }),
       ),
       mode: Type.Optional(
-        Type.Union(
-          [
-            Type.Literal("run"),
-            Type.Literal("check"),
-            Type.Literal("outline"),
-            Type.Literal("describe"),
-            Type.Literal("keep"),
-          ],
-          {
-            description:
-              "What the call does: run (default) executes the line, check parses it without running, outline lists the target path, describe inspects the target name, keep stores the line as jet keepName.",
-          },
-        ),
+        Type.String({
+          enum: ["run", "check", "outline", "describe", "keep"],
+          description:
+            "What the call does: run (default) executes the line, check parses it without running, outline lists the target path, describe inspects the target name, keep stores the line as jet keepName.",
+        }),
       ),
       target: Type.Optional(
         Type.String({

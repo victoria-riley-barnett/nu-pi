@@ -6,7 +6,19 @@ import {
 import { summaryOf } from "./nu";
 
 /** The collapsed card shows this many body lines. */
-export const PREVIEW_LINES = 20;
+export const PREVIEW_LINES = 8;
+
+/** One preview line stays within this many characters. */
+const PREVIEW_CHARS = 220;
+
+/** Keep a long preview line short, with both ends kept. */
+function clipPreviewLine(line: string) {
+  if (line.length <= PREVIEW_CHARS) {
+    return line;
+  }
+
+  return `${line.slice(0, 170)} … ${line.slice(-40)}`;
+}
 
 /** Below this inner width, headings wrap whole instead of clipping. */
 const THIN_WIDTH = 24;
@@ -297,7 +309,8 @@ function bodyRows(
   const raw = entry.expanded ? entry.body : entry.body.slice(0, PREVIEW_LINES);
 
   raw.forEach((line, index) => {
-    const clean = line.replace(/\s+$/, "");
+    const clipped = entry.expanded ? line : clipPreviewLine(line);
+    const clean = clipped.replace(/\s+$/, "");
     const painted =
       index === 0 && /^#\s/.test(clean.trimStart())
         ? theme.fg("muted", clean)
