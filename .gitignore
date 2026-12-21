@@ -4,3 +4,5 @@ test-output/
 nu-tool-output_*.txt
 nu-cwd
 .DS_Store
+.dev/
+pi-session-*.html

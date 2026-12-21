@@ -3,10 +3,9 @@ import {
   visibleWidth,
   wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
-import { summaryOf } from "./nu";
 
 /** The collapsed card shows this many body lines. */
-export const PREVIEW_LINES = 8;
+export const PREVIEW_LINES = 20;
 
 /** One preview line stays within this many characters. */
 const PREVIEW_CHARS = 220;
@@ -20,11 +19,8 @@ function clipPreviewLine(line: string) {
   return `${line.slice(0, 170)} … ${line.slice(-40)}`;
 }
 
-/** Below this inner width, headings wrap whole instead of clipping. */
-const THIN_WIDTH = 24;
-
 /** Room a heading keeps beside its timing before timing drops to its own row. */
-const HEAD_MIN = 12;
+const HEAD_GAP = 2;
 
 interface Row {
   bg: string;
@@ -61,9 +57,9 @@ export interface NuEntry {
   label: string;
   meta: string;
   command: string;
-  /** The command's lower-level stages: statements and pipeline elements. */
-  stages?: Array<string>;
+  /** The full auto summary, and the one-line brief the card shows. */
   about?: string;
+  brief?: string;
   /** Raw output lines; width is applied only when laying out. */
   body: Array<string>;
   hint: string;
@@ -135,14 +131,14 @@ export function timingText(entry: NuEntry) {
 
   const elapsedText = formatDuration(elapsed);
   if (entry.cancelled) {
-    return `Cancelled after ${elapsedText}`;
+    return `Cancelled · Elapsed ${elapsedText}`;
   }
 
   if (entry.timedOut) {
-    return `Timed out after ${elapsedText}`;
+    return `Timed out · Elapsed ${elapsedText}`;
   }
 
-  return `${entry.isPartial ? "Elapsed" : "Took"} ${elapsedText}`;
+  return `Elapsed ${elapsedText}`;
 }
 
 /** Wrap one row to a width, keeping its prefixes and every line inside it. */
@@ -228,7 +224,7 @@ function rightRow(text: string, right: string, inner: number) {
   return `${left}${" ".repeat(gap)}${right}`;
 }
 
-/** A head row: timing sits right on wide rows, and drops below on thin ones. */
+/** A head wraps whole so its words stay readable; timing drops below when needed. */
 function headRows(
   bg: string,
   text: string,
@@ -238,54 +234,27 @@ function headRows(
   hang: string,
 ): Array<Row> {
   const timingWidth = visibleWidth(timing);
+  const headWidth = visibleWidth(first) + visibleWidth(text);
+  const fitsBeside = headWidth + HEAD_GAP + timingWidth <= inner;
 
-  if (inner < THIN_WIDTH) {
-    const rows: Array<Row> = [{ bg, text, wrap: true, first, hang }];
-
-    if (timing !== "") {
-      rows.push({
-        bg,
-        text: `${" ".repeat(Math.max(0, inner - timingWidth))}${timing}`,
-      });
-    }
-
-    return rows;
+  if (timing === "" && headWidth <= inner) {
+    return [{ bg, text: `${first}${text}` }];
   }
 
-  const room = timing === "" ? inner : inner - timingWidth - 2;
-
-  if (room < HEAD_MIN) {
-    return [
-      { bg, text: `${first}${text}` },
-      {
-        bg,
-        text: `${" ".repeat(Math.max(0, inner - timingWidth))}${timing}`,
-      },
-    ];
+  if (timing !== "" && fitsBeside) {
+    return [{ bg, text: rightRow(`${first}${text}`, timing, inner) }];
   }
 
-  return [
-    {
+  const rows: Array<Row> = [{ bg, text, wrap: true, first, hang }];
+
+  if (timing !== "") {
+    rows.push({
       bg,
-      text: rightRow(`${first}${text}`, timing, inner),
-    },
-  ];
-}
-
-/** The shared leading stages across every entry in the stack. */
-function commonStages(lists: Array<Array<string>>) {
-  const first = lists[0] ?? [];
-  let count = first.length;
-
-  for (const list of lists.slice(1)) {
-    let index = 0;
-    while (index < count && list[index] === first[index]) {
-      index += 1;
-    }
-    count = index;
+      text: `${" ".repeat(Math.max(0, inner - timingWidth))}${timing}`,
+    });
   }
 
-  return first.slice(0, count);
+  return rows;
 }
 
 function timingOf(theme: CardTheme, entry: NuEntry) {
@@ -334,15 +303,10 @@ function bodyRows(
 function singleHead(theme: CardTheme, entry: NuEntry) {
   const label = entry.label || "nu";
   const command = entry.command.replace(/\s+/g, " ").trim();
-  // Show the label only when the command starts with it, so a label found
-  // later in a grouped line does not repeat.
   const named = command === label || command.startsWith(`${label} `);
   const rest = named ? command.slice(label.length).trimStart() : command;
-  const parts: Array<string> = [];
+  const parts: Array<string> = [theme.bold(theme.fg("accent", label))];
 
-  if (named) {
-    parts.push(theme.bold(theme.fg("accent", label)));
-  }
   if (entry.meta.trim() !== "") {
     parts.push(entry.meta.trimStart());
   }
@@ -353,105 +317,8 @@ function singleHead(theme: CardTheme, entry: NuEntry) {
   return parts.join("  ");
 }
 
-/**
- * Lay one stack of entries out at a width. A single entry is a normal card; a
- * shared prefix stage shows once, and the calls branch from it. Width work
- * happens only here: headings clip to one line, and body rows wrap whole.
- */
-export function layoutCard(
-  entries: readonly NuEntry[],
-  width: number,
-  theme: CardTheme,
-  summaryOverride?: string,
-): Array<string> {
-  const visible = entries;
-  if (visible.length === 0) {
-    return [];
-  }
-
+function renderRows(rows: Array<Row>, width: number, theme: CardTheme) {
   const inner = Math.max(0, width - 2);
-  const rows: Array<Row> = [];
-  const summary =
-    summaryOverride ??
-    summaryOf(
-      visible.map((entry) => entry.about),
-      visible.map((entry) => entry.label),
-    );
-
-  if (summary !== undefined) {
-    rows.push({
-      bg: backgroundOf(visible[0] as NuEntry),
-      text: theme.italic(theme.fg("muted", summary)),
-      wrap: true,
-      first: "  ",
-      hang: "  ",
-    });
-  }
-
-  if (visible.length === 1) {
-    const entry = visible[0] as NuEntry;
-    const bg = backgroundOf(entry);
-    const raw = entry.expanded
-      ? entry.body
-      : entry.body.slice(0, PREVIEW_LINES);
-
-    rows.push(
-      ...headRows(
-        bg,
-        singleHead(theme, entry),
-        timingOf(theme, entry),
-        inner,
-        "",
-        "  ",
-      ),
-    );
-
-    if (summary !== undefined && raw.length > 0) {
-      rows.push({ bg, text: "" });
-    }
-
-    bodyRows(theme, entry, bg, "  ", rows);
-  } else {
-    const lists = visible.map((entry) =>
-      entry.stages !== undefined && entry.stages.length > 0
-        ? entry.stages
-        : [entry.command.replace(/\s+/g, " ").trim()],
-    );
-    const prefix = commonStages(lists);
-
-    if (prefix.length > 0) {
-      const first = visible[0] as NuEntry;
-      const meta =
-        first.meta.trim() === "" ? "" : `  ${first.meta.trimStart()}`;
-
-      rows.push({
-        bg: backgroundOf(first),
-        text: `${theme.bold(theme.fg("toolTitle", prefix.join(" › ")))}${meta}`,
-        wrap: true,
-      });
-    }
-
-    visible.forEach((entry, index) => {
-      const bg = backgroundOf(entry);
-      const last = index === visible.length - 1;
-      const glyph = last ? "└ " : "├ ";
-      const cont = last ? "  " : "│ ";
-      const stages = (lists[index] as Array<string>).slice(prefix.length);
-      const command =
-        stages.length > 0
-          ? stages.join(" › ")
-          : entry.command.replace(/\s+/g, " ").trim();
-      const content =
-        prefix.length === 0
-          ? singleHead(theme, entry)
-          : theme.bold(theme.fg("toolTitle", command));
-
-      rows.push(
-        ...headRows(bg, content, timingOf(theme, entry), inner, glyph, "  "),
-      );
-      bodyRows(theme, entry, bg, `${cont}  `, rows);
-    });
-  }
 
   return rows.flatMap((row) => {
     const { bg } = row;
@@ -468,4 +335,79 @@ export function layoutCard(
       return paintRow(theme, bg, truncateToWidth(padded, width, ""));
     });
   });
+}
+
+function summaryText(entry: NuEntry) {
+  return entry.brief ?? entry.about;
+}
+
+/** The card head: the brief summary, then the call row and its timing. */
+export function layoutHead(
+  entry: NuEntry,
+  width: number,
+  theme: CardTheme,
+): Array<string> {
+  const inner = Math.max(0, width - 2);
+  const bg = backgroundOf(entry);
+  const summary = summaryText(entry);
+  const rows: Array<Row> = [];
+
+  if (summary !== undefined) {
+    rows.push({
+      bg,
+      text: theme.italic(theme.fg("muted", summary)),
+      wrap: true,
+      first: "  ",
+      hang: "  ",
+    });
+  }
+
+  rows.push(
+    ...headRows(
+      bg,
+      singleHead(theme, entry),
+      timingOf(theme, entry),
+      inner,
+      "",
+      "  ",
+    ),
+  );
+
+  return renderRows(rows, width, theme);
+}
+
+/** The card body: the preview rows and the hint that more exist. */
+export function layoutResult(
+  entry: NuEntry,
+  width: number,
+  theme: CardTheme,
+): Array<string> {
+  const bg = backgroundOf(entry);
+  const summary = summaryText(entry);
+  const raw = entry.expanded ? entry.body : entry.body.slice(0, PREVIEW_LINES);
+  const rows: Array<Row> = [];
+
+  if (summary !== undefined && raw.length > 0) {
+    rows.push({ bg, text: "" });
+  }
+
+  bodyRows(theme, entry, bg, "  ", rows);
+
+  if (rows.length === 0) {
+    rows.push({ bg, text: "" });
+  }
+
+  return renderRows(rows, width, theme);
+}
+
+/** Both card parts together, for tests and simple callers. */
+export function layoutCard(
+  entries: readonly NuEntry[],
+  width: number,
+  theme: CardTheme,
+): Array<string> {
+  return entries.flatMap((entry) => [
+    ...layoutHead(entry, width, theme),
+    ...layoutResult(entry, width, theme),
+  ]);
 }

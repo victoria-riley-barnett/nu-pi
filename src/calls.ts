@@ -6,6 +6,7 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { formatProblem, nearLine, type Problem } from "./answer";
 import { repairFor } from "./habits";
 import {
+  type About,
   aboutOf,
   describedAnything,
   describeName,
@@ -177,6 +178,11 @@ async function aboutFor(command: string, cwd: string, config: string) {
   } catch {
     return undefined;
   }
+}
+
+/** The auto summary fields a result carries, when the line has one. */
+function aboutFields(about: About | undefined) {
+  return about ? { about: about.about, brief: about.brief } : {};
 }
 
 /** The journal never costs a call its answer. */
@@ -424,7 +430,6 @@ export async function shapeRun(options: {
   // A refusal no longer hides the answer, so the cut still names its card.
   if (kept.problem) {
     body.push(formatProblem(kept.problem));
-    body.push(`the whole answer: recall ${id}`);
   }
 
   if (cancelled) {
@@ -560,7 +565,7 @@ export async function runCall(options: {
       isError: true,
       details: {
         refusal: repair.kind,
-        about: await aboutFor(repairText, cwd, config),
+        ...aboutFields(await aboutFor(repairText, cwd, config)),
       },
     });
   }
@@ -659,7 +664,7 @@ export async function runCall(options: {
       truncated: kept.truncated,
       jet: expanded?.jet.name,
       ...(noMatch ? { noMatch: true } : {}),
-      ...(about ? { about } : {}),
+      ...aboutFields(about),
     },
   });
 }

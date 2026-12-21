@@ -50,7 +50,8 @@ describe("truncateBashToolOutput", () => {
     // Both ends stay: the first rows and the last, never one half alone.
     expect(result.output.startsWith("0\n1\n2\n")).toBe(true);
     expect(result.output.trimEnd().endsWith("3999")).toBe(true);
-    expect(result.output).toContain("recall 7");
+    expect(result.output).toContain("lines hidden");
+    expect(result.output).not.toContain("recall");
     expect(result.problem).toMatchObject({
       kind: "truncated",
       path: "cards/7.txt",
@@ -76,7 +77,8 @@ describe("truncateBashToolOutput", () => {
       });
       expect(small.truncated).toBe(true);
       expect(small.output.split("\n").length).toBeLessThanOrEqual(6);
-      expect(small.output).toContain("recall 9");
+      expect(small.output).toContain("lines hidden");
+      expect(small.output).not.toContain("recall");
 
       process.env.NU_PI_MAX_LINES = "500";
       process.env.NU_PI_MAX_BYTES = "20000";
@@ -188,7 +190,7 @@ describe("a run call", () => {
 
     expect(answer).toContain("2");
     expect(answer).toContain("(problem nu");
-    expect(answer).not.toContain("the whole answer: recall");
+    expect(answer).not.toContain("recall");
   }, 30_000);
 
   it("sends stdout to the file the line names for stdout", async () => {

@@ -69,20 +69,57 @@ describe("a card in a thin pane", () => {
     expect(lines.split(/\s+/).join(" ")).toContain(command);
   });
 
-  it("keeps a collapsed card short: eight lines and clipped long lines", () => {
-    const body = Array.from({ length: 20 }, (_, index) => `row ${index}`);
+  it("keeps a collapsed card short: twenty lines and clipped long lines", () => {
+    const body = Array.from({ length: 25 }, (_, index) => `row ${index}`);
     body.push("x".repeat(500));
     const lines = plain(
       layoutCard([entryOf({ command: "ls", body })], 320, theme),
     );
 
-    expect(lines).toHaveLength(1 + 8 + 1);
+    expect(lines).toHaveLength(1 + 20 + 1);
     expect(lines[lines.length - 2]?.length).toBeLessThan(260);
-    expect(lines[lines.length - 1]).toContain("13 more lines");
+    expect(lines[lines.length - 1]).toContain("6 more lines");
+  });
+
+  it("wraps a long heading whole instead of clipping the command", () => {
+    const command =
+      "cd ~/projects/tech/programmers/vau-lang; let all = (open --raw prototypes/mini.vau | lines); for n in [431 438 444 450 458] { print $n }";
+    const entry = entryOf({
+      command,
+      body: ["431: #t"],
+      startedAt: 0,
+      durationMs: 12_000,
+    });
+    const lines = plain(layoutCard([entry], 80, theme)).join(" ");
+
+    expect(lines).not.toContain("…");
+    expect(lines.split(/\s+/).join(" ")).toContain(
+      command.split(/\s+/).join(" "),
+    );
+    expect(lines).toContain("Elapsed 12.0s");
+  });
+
+  it("keeps the mode label ahead of its target", () => {
+    const head = plain(
+      layoutCard(
+        [
+          entryOf({
+            label: "describe",
+            command: "where",
+            body: ['(name "where")'],
+          }),
+        ],
+        80,
+        theme,
+      ),
+    );
+
+    expect(head[0]).toContain("describe  where");
   });
 
   it("drops the timing below the head when the width cannot hold both", () => {
     const entry = entryOf({
+      label: "ls",
       command: "ls",
       body: ["a"],
       startedAt: 0,
@@ -92,8 +129,8 @@ describe("a card in a thin pane", () => {
     const wide = plain(layoutCard([entry], 60, theme));
 
     expect(thin[0]?.trim()).toBe("ls");
-    expect(thin.some((line) => line.trim() === "Took 1.2s")).toBe(true);
+    expect(thin.some((line) => line.trim() === "Elapsed 1.2s")).toBe(true);
     expect(wide[0]).toContain("ls");
-    expect(wide[0]?.trimEnd().endsWith("Took 1.2s")).toBe(true);
+    expect(wide[0]?.trimEnd().endsWith("Elapsed 1.2s")).toBe(true);
   });
 });

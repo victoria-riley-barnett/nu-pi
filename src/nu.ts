@@ -435,17 +435,19 @@ function firstSentence(text: string) {
 
 /** A value the semantic machine returns: Nu's words, or an unbound name. */
 type SemanticValue =
-  { kind: "text"; text: string } | { kind: "symbol"; name: string };
+  | { kind: "text"; name: string; text: string; depth: number }
+  | { kind: "symbol"; name: string; depth: number };
 
 /** A continuation frame: forms still to visit in one environment. */
 interface Frame {
   forms: readonly Form[];
   env: ReadonlyMap<string, string>;
+  depth: number;
 }
 
 type Control =
-  | { kind: "forms"; forms: readonly Form[] }
-  | { kind: "form"; form: Form }
+  | { kind: "forms"; forms: readonly Form[]; depth: number }
+  | { kind: "form"; form: Form; depth: number }
   | { kind: "return" }
   | { kind: "halt" };
 
@@ -456,10 +458,16 @@ interface MachineState {
   values: Array<SemanticValue>;
 }
 
-function lookup(name: string, env: ReadonlyMap<string, string>): SemanticValue {
+function lookup(
+  name: string,
+  env: ReadonlyMap<string, string>,
+  depth: number,
+): SemanticValue {
   const text = env.get(name);
 
-  return text === undefined ? { kind: "symbol", name } : { kind: "text", text };
+  return text === undefined
+    ? { kind: "symbol", name, depth }
+    : { kind: "text", name, text, depth };
 }
 
 /**
@@ -478,8 +486,8 @@ function step(state: MachineState): MachineState {
 
     return {
       ...state,
-      control: { kind: "form", form: head },
-      kont: [...kont, { forms: rest, env }],
+      control: { kind: "form", form: head, depth: control.depth },
+      kont: [...kont, { forms: rest, env, depth: control.depth }],
     };
   }
 
@@ -487,8 +495,11 @@ function step(state: MachineState): MachineState {
     return {
       ...state,
       control: { kind: "return" },
-      kont: [...kont, { forms: control.form.forms, env }],
-      values: [...values, lookup(control.form.combiner, env)],
+      kont: [
+        ...kont,
+        { forms: control.form.forms, env, depth: control.depth + 1 },
+      ],
+      values: [...values, lookup(control.form.combiner, env, control.depth)],
     };
   }
 
@@ -501,7 +512,7 @@ function step(state: MachineState): MachineState {
 
     return {
       ...state,
-      control: { kind: "forms", forms: frame.forms },
+      control: { kind: "forms", forms: frame.forms, depth: frame.depth },
       env: frame.env,
       kont: kont.slice(0, -1),
     };
@@ -516,7 +527,7 @@ function evaluate(
   env: ReadonlyMap<string, string>,
 ): Array<SemanticValue> {
   let state: MachineState = {
-    control: { kind: "forms", forms },
+    control: { kind: "forms", forms, depth: 0 },
     env,
     kont: [],
     values: [],
@@ -571,9 +582,69 @@ function fitSentences(input: readonly string[]) {
     : capText(sentences[0] ?? "", ABOUT_MAX);
 }
 
-/** Render machine values, one sentence each, and a repeat stays once. */
+/** Stages that only set up or reshape the answer, never name the action. */
+const PLUMBING = new Set([
+  "alias",
+  "break",
+  "cd",
+  "const",
+  "continue",
+  "def",
+  "def-env",
+  "describe",
+  "each",
+  "else",
+  "enumerate",
+  "export",
+  "extern",
+  "first",
+  "for",
+  "from",
+  "get",
+  "hide",
+  "if",
+  "last",
+  "let",
+  "loop",
+  "match",
+  "module",
+  "mut",
+  "overlay",
+  "path exists",
+  "print",
+  "range",
+  "register",
+  "return",
+  "select",
+  "skip",
+  "sort-by",
+  "source",
+  "str",
+  "take",
+  "to",
+  "try",
+  "use",
+  "where",
+  "while",
+]);
+
+/** The brief summary: one plain action, with no setup or plumbing stage. */
+function briefText(value: SemanticValue) {
+  if (value.kind === "symbol") {
+    return value.name === "" ? "" : `Run \`${value.name}\`.`;
+  }
+
+  return capText(valueText(value), 80);
+}
+
+/** Render machine values: the full about, and the one-line brief. */
 function semanticView(values: readonly SemanticValue[]) {
-  const sentences: Array<string> = [];
+  const entries: Array<{
+    name: string;
+    sentence: string;
+    brief: string;
+    depth: number;
+  }> = [];
   const seen = new Set<string>();
 
   for (const value of values) {
@@ -581,39 +652,29 @@ function semanticView(values: readonly SemanticValue[]) {
 
     if (sentence !== "" && !seen.has(sentence)) {
       seen.add(sentence);
-      sentences.push(sentence);
+      entries.push({
+        name: value.name,
+        sentence,
+        brief: briefText(value),
+        depth: value.depth,
+      });
     }
   }
 
-  return fitSentences(sentences);
-}
-
-/**
- * The group's summary: the same projection over each call's about. A repeat
- * stays once, a name the group's labels already say is left out, and the
- * whole group fits the same room as one call.
- */
-export function summaryOf(
-  abouts: readonly (string | undefined)[],
-  labels: readonly string[] = [],
-) {
-  const sentences: Array<string> = [];
-  const seen = new Set(labels.map((label) => `\`${label}\`.`));
-
-  for (const about of abouts) {
-    for (const sentence of sentencesOf(about ?? "")) {
-      // `cd` is setup, not what the call does; the command row already shows it.
-      if (sentence === "Change directory." || /^`[^`]+`\.$/.test(sentence)) {
-        continue;
-      }
-      if (sentence !== "" && !seen.has(sentence)) {
-        seen.add(sentence);
-        sentences.push(sentence);
-      }
-    }
+  if (entries.length === 0) {
+    return undefined;
   }
 
-  return sentences.length === 0 ? undefined : fitSentences(sentences);
+  const about = fitSentences(entries.map((entry) => entry.sentence));
+  const primary =
+    entries.find(
+      (entry) =>
+        entry.depth === 0 && !PLUMBING.has(entry.name) && entry.brief !== "",
+    ) ??
+    entries.find((entry) => !PLUMBING.has(entry.name) && entry.brief !== "") ??
+    entries.find((entry) => entry.brief !== "");
+
+  return primary === undefined ? undefined : { about, brief: primary.brief };
 }
 
 /** The descriptions of the commands in scope, by name. */
@@ -630,6 +691,12 @@ async function descriptionsAt(cwd: string, config: string) {
   );
 }
 
+/** What a call does: the full auto summary, and its one-line brief. */
+export interface About {
+  about: string;
+  brief: string;
+}
+
 /**
  * What the line does, evaluated from Nu descriptions only. Parse the line to
  * forms, evaluate them with a CEK machine, then render the semantic values.
@@ -638,33 +705,11 @@ export async function aboutOf(
   command: string,
   cwd: string,
   config: string,
-): Promise<string | undefined> {
+): Promise<About | undefined> {
   const forms = await formsOf(command, cwd);
   const descriptions = await descriptionsAt(cwd, config);
-  const view = semanticView(evaluate(forms, descriptions));
 
-  return view === "" ? undefined : view;
-}
-
-/**
- * The stack's summary, projected once from the merged forms of every call.
- * Shared stages evaluate once, so the projection sees one program, not a list
- * of already-projected sentences.
- */
-export async function aboutOfMany(
-  commands: readonly string[],
-  labels: readonly string[],
-  cwd: string,
-  config: string,
-) {
-  const forms: Array<Form> = [];
-  for (const command of commands) {
-    forms.push(...(await formsOf(command, cwd)));
-  }
-  const descriptions = await descriptionsAt(cwd, config);
-  const view = semanticView(evaluate(forms, descriptions));
-
-  return view === "" ? undefined : summaryOf([view], labels);
+  return semanticView(evaluate(forms, descriptions));
 }
 
 /**

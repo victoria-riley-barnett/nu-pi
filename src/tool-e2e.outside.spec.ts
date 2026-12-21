@@ -127,6 +127,22 @@ describe("nushell tool calls", () => {
     expect([...order].sort((left, right) => left - right)).toEqual(order);
   }, 30_000);
 
+  it("keeps one plain brief for the main action", async () => {
+    const list = await run("cd .; ls | select name type | first 3");
+    const setup = await run("let n = (ls | length); $n | first 2");
+    const external = await run("cd .; ^false");
+    const move = await run(
+      "let root = ($env.HOME | path join projects/tech); mv ($root | path join programmers) ($root | path join Programmars); ls $root | where name =~ '(?i)programm' | select name | table",
+    );
+    const briefOf = (result: typeof list) =>
+      (result.details as { brief?: string }).brief ?? "";
+
+    expect(briefOf(list)).toBe("List the filenames.");
+    expect(briefOf(setup)).toBe("List the filenames.");
+    expect(briefOf(external)).toBe("Run `false`.");
+    expect(briefOf(move)).toBe("Move files.");
+  }, 30_000);
+
   it("names a combiner inside a closure", async () => {
     const result = await run("ls | each {|f| open $f } | length");
     const about = (result.details as { about?: string }).about ?? "";
@@ -215,7 +231,7 @@ describe("nushell tool calls", () => {
 
   it("answers a card with its lines, so a verb narrows it", async () => {
     const answer = await run("seq 1 8000");
-    const id = textOf(answer).match(/the whole answer: recall (\d+)/)?.[1];
+    const id = textOf(answer).match(/cards\/(\d+)\.txt/)?.[1];
 
     const head = await run(`recall ${id} | first 3`);
     expect(answerOf(head).split("\n")).toEqual(["1", "2", "3"]);
@@ -244,7 +260,7 @@ describe("nushell tool calls", () => {
   it("cuts a long answer, names its card, and keeps all of it", async () => {
     const result = await run("seq 1 8000");
     const text = textOf(result);
-    const id = text.match(/the whole answer: recall (\d+)/)?.[1];
+    const id = text.match(/cards\/(\d+)\.txt/)?.[1];
 
     expect(text).toContain("(problem truncated");
     expect(id).toBeTruthy();

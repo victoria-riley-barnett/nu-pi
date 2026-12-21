@@ -135,8 +135,7 @@ export function keepBothEnds(
     .slice(totalLines - tailCount)
     .reduce((n, l) => n + sizeOf(l), 0);
 
-  const seamOf = () =>
-    `… ${totalLines - headCount - tailCount} lines hidden, recall ${limits.id} …`;
+  const seamOf = () => `… ${totalLines - headCount - tailCount} lines hidden …`;
 
   // Drop whole lines from the heavier end until both ends fit the byte budget
   // as well as the line budget.
@@ -162,7 +161,7 @@ export function keepBothEnds(
     const cut = cutText(
       text,
       limits.maxBytes,
-      (hidden) => `… ${formatSize(hidden)} hidden, recall ${limits.id} …`,
+      (hidden) => `… ${formatSize(hidden)} hidden …`,
     );
 
     return {

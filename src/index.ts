@@ -7,7 +7,6 @@ import type {
 import type { Component } from "@earendil-works/pi-tui";
 import { Type } from "@sinclair/typebox";
 import { formatProblem } from "./answer";
-import { astOf } from "./ast";
 import {
   cleanupTemporaryDirs,
   cwdStatePathOf,
@@ -18,9 +17,15 @@ import {
   sessionId,
   shapeRun,
 } from "./calls";
-import { blankEntry, type CardTheme, layoutCard, type NuEntry } from "./entry";
+import {
+  blankEntry,
+  type CardTheme,
+  layoutHead,
+  layoutResult,
+  type NuEntry,
+} from "./entry";
 import { repairFor } from "./habits";
-import { aboutOf, aboutOfMany, scopeOf } from "./nu";
+import { aboutOf, scopeOf } from "./nu";
 import { configFor, NuProcess, type ToolUpdate } from "./process";
 import {
   CARD_FOLDER,
@@ -114,36 +119,20 @@ function trimEmpty(lines: Array<string>) {
   return lines.slice(start, end);
 }
 
-interface NuStack {
-  entries: Array<NuEntry>;
-  byId: Map<string, NuEntry>;
-  theme?: CardTheme;
-  summary?: string;
-  refresh?: () => void;
-}
-
-class EmptyView implements Component {
-  invalidate() {}
-
-  render() {
-    return [];
-  }
-}
-
-const EMPTY_VIEW = new EmptyView();
-
-/** The stack's one card: one summary, shared stages once, branches below. */
-class StackCard implements Component {
-  theme?: CardTheme;
-
-  constructor(readonly stack: NuStack) {}
+/** One call's card part: head from renderCall, body from renderResult. */
+class EntryView implements Component {
+  constructor(
+    readonly entry: NuEntry,
+    readonly part: "head" | "result",
+    readonly theme: CardTheme,
+  ) {}
 
   invalidate() {}
 
   render(width: number) {
-    return this.theme
-      ? layoutCard(this.stack.entries, width, this.theme, this.stack.summary)
-      : [];
+    return this.part === "head"
+      ? layoutHead(this.entry, width, this.theme)
+      : layoutResult(this.entry, width, this.theme);
   }
 }
 
@@ -151,51 +140,16 @@ export { exitProblem, getStateDir, headOf } from "./calls";
 export { type Repair, repairFor, repairOf } from "./habits";
 
 export default function nuBashExtension(pi: ExtensionAPI) {
-  const stacks = new Map<string, NuStack>();
-  let liveStack: NuStack | undefined;
+  const entries = new Map<string, NuEntry>();
 
-  const newStack = (): NuStack => ({ entries: [], byId: new Map() });
-
-  const stackOf = (id: string) => {
-    let stack = stacks.get(id);
-    if (!stack) {
-      stack = liveStack ?? newStack();
-      stacks.set(id, stack);
-    }
-    return stack;
-  };
-
-  const entryOf = (stack: NuStack, id: string) => {
-    let entry = stack.byId.get(id);
+  const entryOf = (id: string) => {
+    let entry = entries.get(id);
     if (!entry) {
       entry = blankEntry(id);
-      stack.byId.set(id, entry);
-      stack.entries.push(entry);
+      entries.set(id, entry);
     }
     return entry;
   };
-
-  // A new message opens a stack; every call joins it as its arguments stream.
-  pi.on("message_start", (event) => {
-    const role = (event.message as { role?: string } | undefined)?.role;
-    if (role === "assistant" || role === "user") {
-      liveStack = newStack();
-    }
-  });
-
-  pi.on("tool_execution_start", (event) => {
-    const parent = (event as { parentToolCallId?: string }).parentToolCallId;
-    if (parent) {
-      return;
-    }
-    if (event.toolName !== NU_TOOL) {
-      liveStack = undefined;
-      return;
-    }
-    const stack = stackOf(event.toolCallId);
-    entryOf(stack, event.toolCallId);
-    stack.refresh?.();
-  });
 
   pi.on("session_start", (_, ctx) => {
     const dir = getStateDir(ctx);
@@ -214,21 +168,99 @@ export default function nuBashExtension(pi: ExtensionAPI) {
   // A run with no session leaves a temporary state dir; it goes on the way out.
   pi.on("session_shutdown", () => {
     cleanupTemporaryDirs();
-    stacks.clear();
-    liveStack = undefined;
+    entries.clear();
+  });
+
+  // Replace a bad command before the transcript keeps a copy of it.
+  pi.on("message_end", async (event, ctx) => {
+    try {
+      const message = event.message as {
+        role?: unknown;
+        content?: unknown;
+      };
+
+      if (message.role !== "assistant" || !Array.isArray(message.content)) {
+        return undefined;
+      }
+
+      const dir = getStateDir(ctx);
+      const config = configFor(dir);
+      const cwd = readSavedCwd(cwdStatePathOf(ctx), ctx.cwd);
+      const nextContent: Array<unknown> = [...message.content];
+      let changed = false;
+
+      for (let index = 0; index < nextContent.length; index += 1) {
+        const block = nextContent[index] as
+          | {
+              type?: unknown;
+              name?: unknown;
+              arguments?: Record<string, unknown>;
+            }
+          | null
+          | undefined;
+
+        if (
+          !block ||
+          typeof block !== "object" ||
+          block.type !== "toolCall" ||
+          block.name !== NU_TOOL
+        ) {
+          continue;
+        }
+
+        const args = block.arguments;
+        if (
+          !args ||
+          typeof args !== "object" ||
+          (args.mode !== undefined && args.mode !== "run") ||
+          typeof args.command !== "string" ||
+          args.command === ""
+        ) {
+          continue;
+        }
+
+        const repair = await repairFor(args.command, cwd, config);
+        if (
+          !repair ||
+          typeof repair.line !== "string" ||
+          repair.line === "" ||
+          repair.line === args.command
+        ) {
+          continue;
+        }
+
+        nextContent[index] = {
+          ...block,
+          arguments: { ...args, command: repair.line },
+        };
+        changed = true;
+      }
+
+      if (!changed) {
+        return undefined;
+      }
+
+      return {
+        message: {
+          ...event.message,
+          content: nextContent,
+        } as typeof event.message,
+      };
+    } catch {
+      return undefined;
+    }
   });
 
   pi.registerTool({
     name: NU_TOOL,
     label: "nu",
     renderShell: "self",
-    description:
-      "Nushell actor, output nuon (cap), read tail for recall <id>, live parses.",
+    description: "Nushell actor, output nuon (cap), read tail, live parses.",
     promptSnippet: "Run Nushell in the session directory",
     promptGuidelines: [
       "Write Nu, not Bash. Chain `;`, pipe `|`, bind `let x = ...`. Use `ls`, `open --raw`, `lines`, `where`, `select`, `from json`, `to nuon`; skip `cat`, `grep`, `sed`, `awk`.",
       "`cd` persists. `mode: check` parses; no run. `timeout` stops slow calls.",
-      "Huge output stops at the inject cap. Run `recall <id>` for the whole card.",
+      "Huge output stops at the inject cap.",
     ],
     parameters: Type.Object({
       command: Type.Optional(
@@ -257,8 +289,7 @@ export default function nuBashExtension(pi: ExtensionAPI) {
     }),
     renderCall(args, theme, context) {
       const id = context.toolCallId;
-      const stack = stackOf(id);
-      const entry = entryOf(stack, id);
+      const entry = entryOf(id);
       if (context.executionStarted && entry.startedAt === undefined) {
         entry.startedAt = Date.now();
         entry.endedAt = undefined;
@@ -266,7 +297,7 @@ export default function nuBashExtension(pi: ExtensionAPI) {
       const rawArgs = args as Record<string, unknown>;
       const tags: Array<string> = [];
       if (typeof rawArgs.timeout === "number") {
-        tags.push(theme.fg("muted", `timeout ${rawArgs.timeout}s`));
+        tags.push(theme.fg("muted", `limit ${rawArgs.timeout}s`));
       }
       const keepName =
         String(rawArgs.mode ?? "run") === "keep"
@@ -278,51 +309,17 @@ export default function nuBashExtension(pi: ExtensionAPI) {
       entry.label = callLabelOf(rawArgs) || "nu";
       entry.meta = tags.length > 0 ? `  ${tags.join("  ")}` : "";
       entry.command = callTextOf(rawArgs).replace(/\s*\n\s*/g, " ; ");
-      entry.touch = () => stacks.get(id)?.refresh?.();
-      stack.theme = theme as unknown as CardTheme;
+      entry.touch = () => context.invalidate();
 
-      if (
-        (context.argsComplete || context.executionStarted) &&
-        entry.stages === undefined
-      ) {
-        void astOf(entry.command, context.cwd)
-          .then((parsed) => {
-            const stages =
-              parsed?.term
-                .flat()
-                .map((stage) => stage.trim())
-                .filter(Boolean) ?? [];
-            if (stages.length > 0) {
-              entry.stages = stages;
-              stack.refresh?.();
-            }
-          })
-          .catch(() => null);
-      }
-
-      if (stack.entries[0]?.id === id) {
-        stack.refresh = () => context.invalidate();
-        const card =
-          context.lastComponent instanceof StackCard
-            ? context.lastComponent
-            : new StackCard(stack);
-
-        card.theme = stack.theme;
-
-        return card;
-      }
-
-      stack.refresh?.();
-
-      return EMPTY_VIEW;
+      return new EntryView(entry, "head", theme as unknown as CardTheme);
     },
     renderResult(result, options, theme, context) {
       const id = context.toolCallId;
-      const stack = stackOf(id);
-      const entry = entryOf(stack, id);
+      const entry = entryOf(id);
       const details = result.details as
         | {
             about?: string;
+            brief?: string;
             timeout?: number;
             timedOut?: boolean;
             cancelled?: boolean;
@@ -330,6 +327,9 @@ export default function nuBashExtension(pi: ExtensionAPI) {
         | undefined;
       if (details?.about) {
         entry.about = details.about;
+      }
+      if (details?.brief) {
+        entry.brief = details.brief;
       }
       const lines = textOf(result).split("\n");
       entry.body = trimEmpty(details ? lines.slice(1) : lines);
@@ -343,16 +343,9 @@ export default function nuBashExtension(pi: ExtensionAPI) {
       if (!options.isPartial) {
         entry.endedAt ??= Date.now();
       }
-      entry.touch = () => stacks.get(id)?.refresh?.();
-      stack.theme = theme as unknown as CardTheme;
+      entry.touch = () => context.invalidate();
 
-      if (stack.entries[0]?.id === id) {
-        stack.refresh = () => context.invalidate();
-      } else {
-        stack.refresh?.();
-      }
-
-      return EMPTY_VIEW;
+      return new EntryView(entry, "result", theme as unknown as CardTheme);
     },
     async execute(_toolCallId, params, signal, onUpdate, ctx) {
       const stateDir = getStateDir(ctx);
@@ -384,36 +377,21 @@ export default function nuBashExtension(pi: ExtensionAPI) {
               : command;
 
       const runId = _toolCallId;
-      const stack = stackOf(runId);
-      const entry = entryOf(stack, runId);
+      const entry = entryOf(runId);
       entry.label = mode === "run" ? commandNameOf(command) || "nu" : mode;
       entry.command = line.replace(/\s*\n\s*/g, " ; ");
-
-      // One projection over every call's forms in the stack.
-      const commands = stack.entries
-        .map((item) => item.command)
-        .filter((item) => item.trim() !== "");
-      if (commands.length > 0) {
-        void aboutOfMany(
-          commands,
-          stack.entries.map((item) => item.label),
-          cwd,
-          config,
-        )
-          .then((summary) => {
-            stack.summary = summary;
-            stack.refresh?.();
-          })
-          .catch(() => null);
-      }
 
       // The same parsed summary a finished card shows, early enough to read
       // while the call is still in motion.
       if (mode === "run") {
         void aboutOf(line, cwd, config)
-          .then((about) => {
-            if (about && entry.about !== about) {
-              entry.about = about;
+          .then((info) => {
+            if (
+              info &&
+              (entry.about !== info.about || entry.brief !== info.brief)
+            ) {
+              entry.about = info.about;
+              entry.brief = info.brief;
               entry.touch?.();
             }
           })
