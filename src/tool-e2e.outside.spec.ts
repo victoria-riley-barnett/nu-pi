@@ -2,6 +2,7 @@
  * Outside fact: the answer comes from outside this repo — a real nu, the disk,
  * or a process. A test whose answer this repo's source states is not kept.
  */
+import { realpathSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -16,6 +17,8 @@ import nuBashExtension from "./index";
 
 type RegisteredTool = Parameters<ExtensionAPI["registerTool"]>[0];
 type ToolResult = Awaited<ReturnType<RegisteredTool["execute"]>>;
+
+const realTmp = realpathSync("/tmp");
 
 /**
  * Runs the real `nu`, so the shipped config, the statement wrapping and the
@@ -86,6 +89,13 @@ describe("nushell tool calls", () => {
     ]);
   }, 30_000);
 
+  it("keeps each line of a multi-line card body on its own row", async () => {
+    const result = await run('print "one\\ntwo"');
+    const body = (result.details as { body?: Array<string> }).body;
+
+    expect(body).toEqual(["one", "two"]);
+  }, 30_000);
+
   it("keeps an outline inside its rows and the injected cap", async () => {
     const folder = join(sessionDir, "big");
     await mkdir(folder, { recursive: true });
@@ -118,12 +128,48 @@ describe("nushell tool calls", () => {
         invalidate: () => {},
       } as never,
     );
-    const lines = (view as { render: (width: number) => Array<string> })
+    const lines = (
+      view as unknown as { render: (width: number) => Array<string> }
+    )
       .render(100)
       .join("\n");
 
     expect(lines).not.toContain("limit");
     expect(lines).toContain("Elapsed");
+
+    const external = tool.renderCall?.(
+      { command: "^floor/target/vau --root . --steps" },
+      theme as never,
+      {
+        toolCallId: "external-head-spec",
+        executionStarted: true,
+        invalidate: () => {},
+      } as never,
+    );
+    const externalLines = (
+      external as unknown as { render: (width: number) => Array<string> }
+    ).render(100);
+    const head = externalLines.join(" ");
+
+    expect(head).toContain("floor/target/vau  --root . --steps");
+    expect(head).not.toContain("^floor/target/vau");
+
+    const hidden = tool.renderCall?.(
+      { command: "^./.bin/tool --flag" },
+      theme as never,
+      {
+        toolCallId: "hidden-head-spec",
+        executionStarted: true,
+        invalidate: () => {},
+      } as never,
+    );
+    const hiddenHead = (
+      hidden as unknown as { render: (width: number) => Array<string> }
+    )
+      .render(100)
+      .join(" ");
+
+    expect(hiddenHead).toContain("./.bin/tool  --flag");
   }, 30_000);
 
   it("gives the answer only, and the call row its own head", async () => {
@@ -180,6 +226,10 @@ describe("nushell tool calls", () => {
     const list = await run("cd .; ls | select name type | first 3");
     const setup = await run("let n = (ls | length); $n | first 2");
     const external = await run("cd .; ^false");
+    const capture = await run("cd .; ^false | complete");
+    const record = await run(
+      "let r = (^false | complete); {out: $r.stdout} | to nuon",
+    );
     const move = await run(
       "let root = ($env.HOME | path join projects/tech); mv ($root | path join programmers) ($root | path join Programmars); ls $root | where name =~ '(?i)programm' | select name | table",
     );
@@ -188,7 +238,12 @@ describe("nushell tool calls", () => {
 
     expect(briefOf(list)).toBe("List the filenames.");
     expect(briefOf(setup)).toBe("List the filenames.");
-    expect(briefOf(external)).toBe("Run `false`.");
+    expect(briefOf(external)).toBe("");
+    expect(briefOf(capture)).toBe("Capture the outputs.");
+    expect(briefOf(record)).toBe("Converts table data into Nuon text.");
+    expect((record.details as { about?: string }).about ?? "").not.toContain(
+      "`out:`",
+    );
     expect(briefOf(move)).toBe("Move files.");
   }, 30_000);
 
@@ -330,7 +385,7 @@ describe("nushell tool calls", () => {
 
     const result = await run("pwd");
 
-    expect(answerOf(result)).toBe('"/private/tmp"');
+    expect(answerOf(result)).toBe(JSON.stringify(realTmp));
   }, 30_000);
 
   it("keeps the directory when a later statement fails", async () => {
@@ -340,7 +395,7 @@ describe("nushell tool calls", () => {
 
     const result = await run("pwd");
 
-    expect(answerOf(result)).toBe('"/private/tmp"');
+    expect(answerOf(result)).toBe(JSON.stringify(realTmp));
   }, 30_000);
 
   it("ignores a stale PWD inherited from the host", async () => {

@@ -12,11 +12,170 @@ const PREVIEW_CHARS = 220;
 
 /** Keep a long preview line short, with both ends kept. */
 function clipPreviewLine(line: string) {
-  if (line.length <= PREVIEW_CHARS) {
+  const chars = Array.from(line);
+
+  if (chars.length <= PREVIEW_CHARS) {
     return line;
   }
 
-  return `${line.slice(0, 170)} … ${line.slice(-40)}`;
+  return `${chars.slice(0, 170).join("")} … ${chars.slice(-40).join("")}`;
+}
+
+/** End index of a CSI sequence whose parameters start at `index`. */
+function csiEnd(text: string, index: number) {
+  let at = index;
+
+  while (at < text.length) {
+    const code = text.charCodeAt(at);
+
+    if (code >= 0x40 && code <= 0x7e) {
+      return at + 1;
+    }
+
+    at += 1;
+  }
+
+  return at;
+}
+
+/** End index of an OSC or string-control sequence after its opener. */
+function stringEnd(text: string, index: number) {
+  let at = index;
+
+  while (at < text.length) {
+    const code = text.charCodeAt(at);
+
+    if (code === 0x07 || code === 0x9c) {
+      return at + 1;
+    }
+
+    if (code === 0x1b && text[at + 1] === "\\") {
+      return at + 2;
+    }
+
+    at += 1;
+  }
+
+  return at;
+}
+
+/** End index of an escape sequence that starts with ESC at `index`. */
+function escapeEnd(text: string, index: number) {
+  const next = text[index + 1];
+
+  if (next === undefined) {
+    return text.length;
+  }
+
+  if (next === "[") {
+    return csiEnd(text, index + 2);
+  }
+
+  if (next === "]") {
+    return stringEnd(text, index + 2);
+  }
+
+  if (next === "P" || next === "X" || next === "^" || next === "_") {
+    return stringEnd(text, index + 2);
+  }
+
+  let at = index + 1;
+  while (at < text.length) {
+    const code = text.charCodeAt(at);
+
+    if (code < 0x20 || code > 0x2f) {
+      break;
+    }
+
+    at += 1;
+  }
+
+  return Math.min(text.length, at + 1);
+}
+
+/**
+ * One line of outside text made safe for the terminal: no escape sequence,
+ * no control character, and tabs become spaces so widths agree. A command
+ * output that holds ANSI color, cursor moves or raw binary cannot change the
+ * screen around its card.
+ */
+export function displayLine(text: string) {
+  let out = "";
+  let column = 0;
+  let at = 0;
+
+  while (at < text.length) {
+    const code = text.charCodeAt(at);
+
+    if (code === 0x1b) {
+      at = escapeEnd(text, at);
+      continue;
+    }
+
+    if (code === 0x9b) {
+      at = csiEnd(text, at + 1);
+      continue;
+    }
+
+    if (
+      code === 0x9d ||
+      code === 0x90 ||
+      code === 0x98 ||
+      code === 0x9e ||
+      code === 0x9f
+    ) {
+      at = stringEnd(text, at + 1);
+      continue;
+    }
+
+    if (code === 0x09) {
+      const spaces = 8 - (column % 8);
+      out += " ".repeat(spaces);
+      column += spaces;
+      at += 1;
+      continue;
+    }
+
+    if (code === 0x0a || code === 0x0d) {
+      out += " ";
+      column += 1;
+      at += 1;
+      continue;
+    }
+
+    if (code < 0x20 || code === 0x7f || (code >= 0x80 && code <= 0x9f)) {
+      at += 1;
+      continue;
+    }
+
+    if (
+      code === 0x061c ||
+      code === 0x200e ||
+      code === 0x200f ||
+      (code >= 0x202a && code <= 0x202e) ||
+      (code >= 0x2066 && code <= 0x2069)
+    ) {
+      at += 1;
+      continue;
+    }
+
+    let char = text[at] ?? "";
+
+    if (code >= 0xd800 && code <= 0xdbff && at + 1 < text.length) {
+      const low = text.charCodeAt(at + 1);
+
+      if (low >= 0xdc00 && low <= 0xdfff) {
+        char += text[at + 1] ?? "";
+        at += 1;
+      }
+    }
+
+    out += char;
+    column += Math.max(0, visibleWidth(char));
+    at += 1;
+  }
+
+  return out;
 }
 
 /** Room a heading keeps beside its timing before timing drops to its own row. */
@@ -268,6 +427,10 @@ function timingOf(theme: CardTheme, entry: NuEntry) {
       );
 }
 
+function bodyLines(entry: NuEntry) {
+  return entry.body.flatMap((line) => line.split(/\r?\n/));
+}
+
 function bodyRows(
   theme: CardTheme,
   entry: NuEntry,
@@ -275,10 +438,12 @@ function bodyRows(
   indent: string,
   rows: Array<Row>,
 ) {
-  const raw = entry.expanded ? entry.body : entry.body.slice(0, PREVIEW_LINES);
+  const all = bodyLines(entry);
+  const raw = entry.expanded ? all : all.slice(0, PREVIEW_LINES);
 
   raw.forEach((line, index) => {
-    const clipped = entry.expanded ? line : clipPreviewLine(line);
+    const safe = displayLine(line);
+    const clipped = entry.expanded ? safe : clipPreviewLine(safe);
     const clean = clipped.replace(/\s+$/, "");
     const painted =
       index === 0 && /^#\s/.test(clean.trimStart())
@@ -288,11 +453,14 @@ function bodyRows(
     rows.push({ bg, text: painted, wrap: true, first: indent, hang: indent });
   });
 
-  if (raw.length < entry.body.length) {
-    const hidden = entry.body.length - raw.length;
+  if (raw.length < all.length) {
+    const hidden = all.length - raw.length;
     rows.push({
       bg,
-      text: theme.fg("muted", `… ${hidden} more lines, ${entry.hint}`),
+      text: theme.fg(
+        "muted",
+        `… ${hidden} more lines, ${displayLine(entry.hint)}`,
+      ),
       wrap: true,
       first: indent,
       hang: indent,
@@ -301,10 +469,11 @@ function bodyRows(
 }
 
 function singleHead(theme: CardTheme, entry: NuEntry) {
-  const label = entry.label || "nu";
-  const command = entry.command.replace(/\s+/g, " ").trim();
-  const named = command === label || command.startsWith(`${label} `);
-  const rest = named ? command.slice(label.length).trimStart() : command;
+  const label = displayLine(entry.label || "nu");
+  const command = displayLine(entry.command.replace(/\s+/g, " ").trim());
+  const bare = command.replace(/^\^+/, "");
+  const named = bare === label || bare.startsWith(`${label} `);
+  const rest = named ? bare.slice(label.length).trimStart() : command;
   const parts: Array<string> = [theme.bold(theme.fg("accent", label))];
 
   if (entry.meta.trim() !== "") {
@@ -338,7 +507,13 @@ function renderRows(rows: Array<Row>, width: number, theme: CardTheme) {
 }
 
 function summaryText(entry: NuEntry) {
-  return entry.brief ?? entry.about;
+  const summary = entry.brief !== undefined ? entry.brief : entry.about;
+
+  if (summary === undefined || summary.trim() === "") {
+    return undefined;
+  }
+
+  return displayLine(summary);
 }
 
 /** The card head: the brief summary, then the call row and its timing. */
@@ -384,10 +559,10 @@ export function layoutResult(
 ): Array<string> {
   const bg = backgroundOf(entry);
   const summary = summaryText(entry);
-  const raw = entry.expanded ? entry.body : entry.body.slice(0, PREVIEW_LINES);
+  const lines = bodyLines(entry);
   const rows: Array<Row> = [];
 
-  if (summary !== undefined && raw.length > 0) {
+  if (summary !== undefined && lines.length > 0) {
     rows.push({ bg, text: "" });
   }
 

@@ -4,6 +4,7 @@
   "description": "Nushell for pi.",
   "license": "MIT",
   "type": "module",
+  "packageManager": "pnpm@12.23.0",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/victoria-riley-barnett/nu-pi.git"

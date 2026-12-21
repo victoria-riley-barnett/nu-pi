@@ -630,8 +630,9 @@ const PLUMBING = new Set([
 
 /** The brief summary: one plain action, with no setup or plumbing stage. */
 function briefText(value: SemanticValue) {
+  // An unbound name has no description; repeating it as the brief adds nothing.
   if (value.kind === "symbol") {
-    return value.name === "" ? "" : `Run \`${value.name}\`.`;
+    return "";
   }
 
   return capText(valueText(value), 80);
@@ -648,6 +649,12 @@ function semanticView(values: readonly SemanticValue[]) {
   const seen = new Set<string>();
 
   for (const value of values) {
+    // A record key reaches the parser as a symbol ending in `:`; it is not a
+    // command, so it never becomes a summary sentence.
+    if (value.kind === "symbol" && value.name.endsWith(":")) {
+      continue;
+    }
+
     const sentence = valueText(value);
 
     if (sentence !== "" && !seen.has(sentence)) {
@@ -671,10 +678,9 @@ function semanticView(values: readonly SemanticValue[]) {
       (entry) =>
         entry.depth === 0 && !PLUMBING.has(entry.name) && entry.brief !== "",
     ) ??
-    entries.find((entry) => !PLUMBING.has(entry.name) && entry.brief !== "") ??
-    entries.find((entry) => entry.brief !== "");
+    entries.find((entry) => !PLUMBING.has(entry.name) && entry.brief !== "");
 
-  return primary === undefined ? undefined : { about, brief: primary.brief };
+  return { about, brief: primary?.brief ?? "" };
 }
 
 /** The descriptions of the commands in scope, by name. */

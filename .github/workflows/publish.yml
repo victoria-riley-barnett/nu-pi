@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   publish:
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
@@ -25,8 +25,6 @@ jobs:
           fi
 
       - uses: pnpm/action-setup@v4
-        with:
-          version: 12
 
       - uses: actions/setup-node@v4
         with:
@@ -34,21 +32,21 @@ jobs:
           cache: pnpm
 
       - name: Update npm
-        run: npm install -g npm@latest
+        run: npm install -g npm@12.2.3
 
       - name: Install Nushell 0.117.0
         run: |
-          case "$(uname -m)" in
-            arm64) target=aarch64-apple-darwin ;;
-            *) target=x86_64-apple-darwin ;;
-          esac
-          curl -sSL -o /tmp/nu.tar.gz "https://github.com/nushell/nushell/releases/download/0.117.0/nu-0.117.0-${target}.tar.gz"
+          curl -sSL -o /tmp/nu.tar.gz https://github.com/nushell/nushell/releases/download/0.117.0/nu-0.117.0-x86_64-unknown-linux-gnu.tar.gz
           tar -xzf /tmp/nu.tar.gz -C /tmp
-          sudo install -m 755 "/tmp/nu-0.117.0-${target}/nu" /usr/local/bin/nu
+          sudo install -m 755 /tmp/nu-0.117.0-x86_64-unknown-linux-gnu/nu /usr/local/bin/nu
           nu --version
 
       - name: Install ripgrep
-        run: brew install ripgrep
+        run: |
+          command -v rg >/dev/null 2>&1 || {
+            sudo apt-get update
+            sudo apt-get install -y ripgrep
+          }
 
       - run: pnpm install --frozen-lockfile
       - run: pnpm test
@@ -56,6 +54,7 @@ jobs:
       - run: pnpm lint
 
       - name: Publish to npm
+        if: github.event_name == 'release'
         run: |
           version="$(node -p "require('./package.json').version")"
           if npm view "nu-pi@$version" version >/dev/null 2>&1; then

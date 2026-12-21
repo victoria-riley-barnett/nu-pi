@@ -20,6 +20,7 @@ import {
 import {
   blankEntry,
   type CardTheme,
+  displayLine,
   layoutHead,
   layoutResult,
   type NuEntry,
@@ -68,7 +69,7 @@ function commandNameOf(text: string) {
     .trim()
     .replace(/^\s*cd\s+[^;\n]*(?:;|\n)\s*/, "")
     .replace(/^[($^]+/, "");
-  const word = line.match(/^[A-Za-z_][\w-]*/)?.[0] ?? "";
+  const word = line.match(/^(?:\/|\.{1,2}\/)?[\w.-]+(?:\/[\w.-]+)*/)?.[0] ?? "";
 
   return word;
 }
@@ -298,7 +299,7 @@ export default function nuBashExtension(pi: ExtensionAPI) {
       const tags: Array<string> = [];
       const keepName =
         String(rawArgs.mode ?? "run") === "keep"
-          ? String(rawArgs.keepName ?? "").trim()
+          ? displayLine(String(rawArgs.keepName ?? "").trim())
           : "";
       if (keepName !== "") {
         tags.push(theme.fg("accent", keepName));
@@ -326,11 +327,14 @@ export default function nuBashExtension(pi: ExtensionAPI) {
       if (details?.about) {
         entry.about = details.about;
       }
-      if (details?.brief) {
+      if (typeof details?.brief === "string") {
         entry.brief = details.brief;
       }
       const lines = textOf(result).split("\n");
-      entry.body = trimEmpty(details?.body ?? lines);
+      const bodyLines = (details?.body ?? lines).flatMap((line) =>
+        line.split(/\r?\n/),
+      );
+      entry.body = trimEmpty(bodyLines);
       entry.expanded = options.expanded;
       entry.hint = context.keyHint("app.tools.expand", "to expand");
       entry.isPartial = options.isPartial;

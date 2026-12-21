@@ -6,3 +6,4 @@ nu-cwd
 .DS_Store
 .dev/
 pi-session-*.html
+.pi/

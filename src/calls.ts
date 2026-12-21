@@ -12,6 +12,7 @@ import {
   nuonAnswer,
   type Problem,
 } from "./answer";
+import { displayLine } from "./entry";
 import { repairFor } from "./habits";
 import {
   type About,
@@ -419,7 +420,11 @@ export async function shapeRun(options: {
   // restated as the problem below, and the rest of the answer still shows.
   const cleaned = diagnostic ? outputWithoutErrors(output) : output;
   const keptValues = notices.length === 0 ? cleaned : keepValues(cleaned);
-  const display = displayAnswer(keptValues).trim();
+  const display = displayAnswer(keptValues)
+    .split(/\r?\n/)
+    .map(displayLine)
+    .join("\n")
+    .trim();
   const answer = nuonAnswer(keptValues);
   const card = await cards.saveCard(String(id), display);
   const cut = keepBothEnds(answer, { ...maxInjected(), id: String(id) });
@@ -450,7 +455,7 @@ export async function shapeRun(options: {
   }
   const shownCut = keepBothEnds(display, { ...maxInjected(), id: String(id) });
   if (shownCut.content !== "") {
-    shown.unshift(shownCut.content);
+    shown.unshift(...shownCut.content.split("\n"));
   }
 
   // Bytes come back as text with a marker, and the marker alone leaves the

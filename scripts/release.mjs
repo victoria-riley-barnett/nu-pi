@@ -12,6 +12,14 @@ function run(command, args) {
   execFileSync(command, args, { stdio: "inherit" });
 }
 
+const branch = execFileSync("git", ["branch", "--show-current"], {
+  encoding: "utf8",
+}).trim();
+if (branch !== "main") {
+  console.error(`Release from main, not ${branch || "detached HEAD"}.`);
+  process.exit(1);
+}
+
 const dirty = execFileSync("git", ["status", "--porcelain"], {
   encoding: "utf8",
 }).trim();
@@ -29,7 +37,14 @@ const version = JSON.parse(readFileSync("package.json", "utf8")).version;
 const tag = `v${version}`;
 
 run("git", ["push", "--follow-tags"]);
-run("gh", ["release", "create", tag, "--generate-notes", "--verify-tag"]);
+try {
+  run("gh", ["release", "create", tag, "--generate-notes", "--verify-tag"]);
+} catch {
+  console.error(
+    `Tag ${tag} was pushed, but release creation failed. Retry: gh release create ${tag} --generate-notes --verify-tag`,
+  );
+  process.exit(1);
+}
 console.log(
   `Released ${tag}. GitHub Actions publishes nu-pi@${version} to npm.`,
 );

@@ -2,6 +2,7 @@
  * Outside fact: the answer comes from outside this repo — a real nu, the disk,
  * or a process. A test whose answer this repo's source states is not kept.
  */
+import { realpathSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,6 +16,8 @@ import { afterEach, beforeEach, vi } from "vitest";
 import nuBashExtension, { truncateBashToolOutput } from "./index";
 
 type RegisteredTool = Parameters<ExtensionAPI["registerTool"]>[0];
+
+const realTmp = realpathSync("/tmp");
 
 describe("truncateBashToolOutput", () => {
   let tempDir: string | undefined;
@@ -287,8 +290,8 @@ describe("a run call", () => {
     expect((await line("cd /tmp")).exitCode).toBe(0);
     const pwd = await line("pwd");
 
-    expect(pwd.out.trim()).toBe("/private/tmp");
-    expect(setStatus).toHaveBeenCalledWith("nu-cwd", "nu cwd: /private/tmp");
+    expect(pwd.out.trim()).toBe(realTmp);
+    expect(setStatus).toHaveBeenCalledWith("nu-cwd", `nu cwd: ${realTmp}`);
 
     const rows = (await readFile(join(sessionDir, "nu-journal.nuon"), "utf-8"))
       .split("\n")
