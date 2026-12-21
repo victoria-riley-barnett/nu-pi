@@ -34,6 +34,11 @@ Adds `nu`, but leaves bash in place. To keep only Nushell, change your Pi config
 - A `!` line in Pi also runs in Nushell. Pi still labels its errors `Bash command failed`.
 - If a session folder moved, a leading `cd` resolves against the old folder. Other calls refuse with a clear message.
 
+## Answer shape
+The model gets one answer. A Nu value stays nuon. Bytes a command prints come back as one nuon string with literal line breaks. A note appears only when the call has something to report: `(problem bashism …)`, `(problem truncated (path "cards/12.txt") …)`, `(problem timeout …)`, `(problem exit (code 1))`.
+
+The call row, the brief, the preview and `Elapsed …` are display only. One idea of time shows on the card: `Elapsed …`. The timeout appears only in a timed-out result.
+
 ## Env Vars
 - `NU_PI_MAX_LINES`: max output lines injected into model context (default 80).
 - `NU_PI_MAX_BYTES`: max output bytes injected into model context (default 8192).

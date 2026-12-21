@@ -53,9 +53,9 @@ describe("nushell tool calls", () => {
       .trim();
   }
 
-  /** The answer without the header line that names the call. */
+  /** The answer as the model reads it. */
   function answerOf(result: ToolResult) {
-    return textOf(result).split("\n").slice(1).join("\n");
+    return textOf(result);
   }
 
   function run(command: string | Record<string, unknown>, cwd = sessionDir) {
@@ -77,11 +77,60 @@ describe("nushell tool calls", () => {
     return join(sessionDir, "nu-journal.nuon");
   }
 
-  it("names the call first, then its answer", async () => {
+  it("quotes a command's stream as one nuon string", async () => {
+    const result = await run("print hello");
+
+    expect(textOf(result)).toBe('"hello"');
+    expect((result.details as { body?: Array<string> }).body).toEqual([
+      "hello",
+    ]);
+  }, 30_000);
+
+  it("keeps an outline inside its rows and the injected cap", async () => {
+    const folder = join(sessionDir, "big");
+    await mkdir(folder, { recursive: true });
+
+    for (let index = 0; index < 80; index += 1) {
+      await writeFile(join(folder, `f${index}.txt`), "");
+    }
+
+    const result = await run({ mode: "outline", target: "big" });
+    const text = textOf(result);
+
+    expect(text).toContain("more");
+    expect(text.length).toBeLessThan(8192);
+    expect(text.split("\n").length).toBeLessThan(70);
+  }, 30_000);
+
+  it("shows one time idea on the card head", async () => {
+    const theme = {
+      fg: (_color: string, text: string) => text,
+      bg: (_color: string, text: string) => text,
+      bold: (text: string) => text,
+      italic: (text: string) => text,
+    };
+    const view = tool.renderCall?.(
+      { command: "1 + 1", timeout: 240 },
+      theme as never,
+      {
+        toolCallId: "head-spec",
+        executionStarted: true,
+        invalidate: () => {},
+      } as never,
+    );
+    const lines = (view as { render: (width: number) => Array<string> })
+      .render(100)
+      .join("\n");
+
+    expect(lines).not.toContain("limit");
+    expect(lines).toContain("Elapsed");
+  }, 30_000);
+
+  it("gives the answer only, and the call row its own head", async () => {
     const result = await run("1 + 1");
 
-    expect(textOf(result)).toMatch(/^nu:1 {2}run {2}1 \+ 1$/m);
-    expect(answerOf(result)).toBe("2");
+    expect(textOf(result)).toBe("2");
+    expect((result.details as Record<string, unknown>).command).toBe("1 + 1");
   }, 30_000);
 
   it("renders every statement's value", async () => {
@@ -211,10 +260,11 @@ describe("nushell tool calls", () => {
     expect(about).not.toContain("ANSI color codes");
   }, 30_000);
 
-  it("keeps a program's first line in the answer, not the whole of it", async () => {
+  it("keeps the call out of the answer it produced", async () => {
     const result = await run("let a = 1\n$a + 1");
 
-    expect(textOf(result).split("\n")[0]).toBe("nu:1  run  let a = 1 …");
+    expect(textOf(result)).toBe("2");
+    expect(textOf(result)).not.toContain("let a = 1");
   }, 30_000);
 
   it("keeps every answer as a card, and recall --raw gives it back", async () => {
@@ -226,7 +276,7 @@ describe("nushell tool calls", () => {
 
     const back = await run("recall 1 --raw");
 
-    expect(answerOf(back)).toBe(body.trim());
+    expect(JSON.parse(answerOf(back))).toBe(body.trim());
   }, 30_000);
 
   it("answers a card with its lines, so a verb narrows it", async () => {
@@ -234,9 +284,9 @@ describe("nushell tool calls", () => {
     const id = textOf(answer).match(/cards\/(\d+)\.txt/)?.[1];
 
     const head = await run(`recall ${id} | first 3`);
-    expect(answerOf(head).split("\n")).toEqual(["1", "2", "3"]);
+    expect(answerOf(head)).toBe("[1, 2, 3]");
 
-    const counted = await run(`recall ${id} | where $it == "8000" | length`);
+    const counted = await run(`recall ${id} | where $it == 8000 | length`);
     expect(answerOf(counted).trim()).toBe("1");
   }, 30_000);
 
@@ -246,7 +296,7 @@ describe("nushell tool calls", () => {
     // The value, then the read that gives its rows back: the marker alone
     // leaves the model holding a hexdump.
     expect(answerOf(result)).toBe(
-      "ab\n[2 bytes of hex, read as text]\n`lines` reads those bytes as rows.",
+      '"ab\n[2 bytes of hex, read as text]"\n(problem hint\n  (say "`lines` reads those bytes as rows.")\n)',
     );
   }, 30_000);
 
@@ -271,7 +321,8 @@ describe("nushell tool calls", () => {
       "utf-8",
     );
 
-    expect(card.trim().split("\n")).toHaveLength(8000);
+    expect(card).toContain("  8000");
+    expect(card.trim().split("\n").length).toBeGreaterThan(8000);
   }, 30_000);
 
   it("keeps the directory after a `cd` that printed nothing", async () => {
@@ -279,7 +330,7 @@ describe("nushell tool calls", () => {
 
     const result = await run("pwd");
 
-    expect(answerOf(result)).toBe("/private/tmp");
+    expect(answerOf(result)).toBe('"/private/tmp"');
   }, 30_000);
 
   it("keeps the directory when a later statement fails", async () => {
@@ -289,7 +340,7 @@ describe("nushell tool calls", () => {
 
     const result = await run("pwd");
 
-    expect(answerOf(result)).toBe("/private/tmp");
+    expect(answerOf(result)).toBe('"/private/tmp"');
   }, 30_000);
 
   it("ignores a stale PWD inherited from the host", async () => {
@@ -326,7 +377,7 @@ describe("nushell tool calls", () => {
         delete process.env.PI_NU_USER_CONFIG;
         process.env[name] = config;
 
-        expect(answerOf(await run("hello"))).toBe("hello");
+        expect(answerOf(await run("hello"))).toBe('"hello"');
       }
     } finally {
       for (const [name, value] of Object.entries(saved)) {
@@ -354,7 +405,7 @@ describe("nushell tool calls", () => {
 
     const result = await run({ mode: "check", command: `rm ${file}` });
 
-    expect(textOf(result)).toMatch(/^nu:1 {2}check {2}/);
+    expect((result.details as Record<string, unknown>).mode).toBe("check");
     expect(answerOf(result)).toContain("count: 1");
     expect(answerOf(result)).toContain(`rm ${file}`);
     await expect(readFile(file, "utf-8")).resolves.toBe("here");
@@ -464,7 +515,9 @@ describe("nushell tool calls", () => {
 
     const called = await run("count-files");
 
-    expect(answerOf(called)).toContain("jet  ls | length");
+    expect(answerOf(called)).toContain(
+      '(jet count-files (line "ls | length"))',
+    );
     expect(called.isError).toBe(false);
   }, 30_000);
   it("keeps one row per call, with the line", async () => {

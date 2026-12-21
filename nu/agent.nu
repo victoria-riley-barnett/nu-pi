@@ -44,36 +44,40 @@ def __show [] {
     let t = ($x | describe)
 
     if $t == "nothing" {
-        null
-    } else if ($t | str starts-with "binary") or $t == "byte stream" {
+        return null
+    }
+
+    let text = if ($t | str starts-with "binary") or $t == "byte stream" {
         # nu would print `0x[...]`, which is honest and useless. Decoded lossily, a screenshot, a lock file or a
         # grep over a mixed tree still answers; the count says how much of it was not text.
         let b = (try { $x | into binary } catch { $x })
-        $"($b | decode utf-8)(char nl)[($b | bytes length) bytes were not text]"
+        ($"($b | decode utf-8)(char nl)[($b | bytes length) bytes were not text]" | to nuon)
     } else if ($t | str starts-with "string") {
         let bytes = (__hex_bytes $x)
 
         if $bytes == null {
-            $"($x)"
-        } else {
-            $"($bytes | decode utf-8)(char nl)[($bytes | bytes length) bytes of hex, read as text]"
-        }
-    } else if ($t | str starts-with "list<string") {
-        $x | str join (char nl)
-    } else if ($t | str starts-with "table<") {
-        # A table reads as a table: one row a line, columns aligned, no borders.
-        $x | table | lines | each {|line| $line | str trim --right } | str join (char nl)
-    } else if ($t | str starts-with "list<") {
-        let rows = (try { $x | collect } catch { $x })
-
-        if ($rows | length) > 20 {
-            $rows | each {|item| $item | to nuon } | str join (char nl)
-        } else {
             $x | to nuon
+        } else {
+            ($"($bytes | decode utf-8)(char nl)[($bytes | bytes length) bytes of hex, read as text]" | to nuon)
         }
     } else {
-        try { $x | to nuon } catch { $x | table | to text }
+        # Nuon, with each row of a table or record, or a long list, on its own
+        # line, so the line budget narrows a long answer before the model reads
+        # it. A short list stays one line.
+        let kind = ($t)
+        let many = (try { ($x | length) > 20 } catch { false })
+        let block = ($kind | str starts-with "table<") or ($kind | str starts-with "record<") or $many
+
+        if $block {
+            try { $x | to nuon --indent 2 } catch { $x | table | to text }
+        } else {
+            try { $x | to nuon } catch { $x | table | to text }
+        }
     }
+
+    # Values come back framed; bytes a command prints do not. The tool keeps a
+    # value as nuon and quotes a stream.
+    $"\u{1e}($text)\u{1f}"
 }
 
 # One answer again, by the id its call printed: `recall 7`.
@@ -103,10 +107,11 @@ def recall [id: int, --raw (-r)] {
     }
 
     let text = (open --raw $path)
+    let trimmed = ($text | str trim)
 
-    # A card that holds one JSON value parses, so `recall 7 | get name` works.
-    if ($text | str trim | str substring 0..<1) in ["{" "["] {
-        return ($text | from json)
+    # A card that holds one nuon value parses, so `recall 7 | get name` works.
+    if ($trimmed | str substring 0..<1) in ["{" "["] {
+        try { return ($trimmed | from nuon) } catch { null }
     }
 
     # A list prints its own addresses, so a slice says where in the card it sits.

@@ -26,6 +26,89 @@ export function maxInjected() {
   };
 }
 
+/** Frame marks nu puts around a value answer; a stream has none. */
+export const VALUE_START = "\x1e";
+export const VALUE_END = "\x1f";
+
+/** Drop the frame marks a value answer carries. */
+export function stripMarks(text: string) {
+  return text.split(VALUE_START).join("").split(VALUE_END).join("");
+}
+
+/** One text answer as a nuon string. Nuon keeps line breaks literal. */
+export function nuonString(text: string) {
+  return `"${text.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+}
+
+/**
+ * The answer as the model reads it: a value stays nuon, and each run of bytes
+ * a command printed becomes one nuon string.
+ */
+export function nuonAnswer(output: string) {
+  return segmentsOf(output)
+    .map((part) => (part.value ? part.text : nuonString(part.text)))
+    .join("\n");
+}
+
+/** One value as a person reads it: a plain nuon string loses its quotes. */
+function displayValue(text: string) {
+  if (text.length >= 2 && text.startsWith('"') && text.endsWith('"')) {
+    return text.slice(1, -1).replace(/\\(["\\])/g, "$1");
+  }
+
+  return text;
+}
+
+/** The answer as the card shows it: values readable, bytes as they came. */
+export function displayAnswer(output: string) {
+  return segmentsOf(output)
+    .map((part) => (part.value ? displayValue(part.text) : part.text))
+    .join("\n");
+}
+
+/** Answer pieces: a framed nuon value, or a run of bytes a command printed. */
+function segmentsOf(output: string) {
+  const parts: Array<{ value: boolean; text: string }> = [];
+  let at = 0;
+
+  while (at < output.length) {
+    const start = output.indexOf(VALUE_START, at);
+
+    if (start === -1) {
+      break;
+    }
+
+    const stream = output.slice(at, start).trim();
+    if (stream !== "") {
+      parts.push({ value: false, text: stream });
+    }
+
+    const end = output.indexOf(VALUE_END, start + 1);
+    if (end === -1) {
+      // A cut mid-frame: the rest is a stream, not a value to trust.
+      const tail = output.slice(start + 1).trim();
+      if (tail !== "") {
+        parts.push({ value: false, text: tail });
+      }
+      return parts;
+    }
+
+    const value = output.slice(start + 1, end).trim();
+    if (value !== "") {
+      parts.push({ value: true, text: value });
+    }
+
+    at = end + 1;
+  }
+
+  const rest = output.slice(at).trim();
+  if (rest !== "") {
+    parts.push({ value: false, text: rest });
+  }
+
+  return parts;
+}
+
 /** One answer as it will be read: two ends, and what the caller kept. */
 export type Cut = {
   content: string;
@@ -222,6 +305,7 @@ export type Problem =
   | { kind: "timeout"; seconds: number }
   | { kind: "cancelled" }
   | { kind: "truncated"; path: string; lines: string; bytes: string }
+  | { kind: "hint"; message: string }
   | { kind: "exit"; code: number; wanted?: string };
 
 /** One problem field value longer than this keeps its two ends. */
@@ -288,6 +372,8 @@ function namedFields(problem: Problem): Array<string> {
         field("lines", problem.lines),
         field("bytes", problem.bytes),
       ];
+    case "hint":
+      return [field("say", problem.message)];
     case "exit":
       // `wanted` names how to read the code when the line printed nothing.
       return [`(code ${problem.code})`, field("wanted", problem.wanted)];

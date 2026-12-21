@@ -180,7 +180,7 @@ describe("a run call", () => {
 
   /** The answer without the header line that names the call. */
   function answerOf(result: Awaited<ReturnType<typeof run>>) {
-    return textOf(result).split("\n").slice(1).join("\n");
+    return textOf(result);
   }
 
   it("keeps the other statements' answer when one statement fails", async () => {
@@ -221,8 +221,8 @@ describe("a run call", () => {
 
   it("runs a line whose habit sits in a comment or a string", async () => {
     // The line is valid nu: a `&&` in prose, and one inside a string, are data.
-    expect(answerOf(await run("print hi # a && b"))).toBe("hi");
-    expect(answerOf(await run('print "a && b"'))).toBe("a && b");
+    expect(answerOf(await run("print hi # a && b"))).toBe('"hi"');
+    expect(answerOf(await run('print "a && b"'))).toBe('"a && b"');
   }, 30_000);
 
   it("reads a path through outline without running it", async () => {
@@ -240,7 +240,7 @@ describe("a run call", () => {
     // and a real nu answers `string` for `echo hi | describe`.
     const result = await run("echo hi");
 
-    expect(answerOf(result)).toBe("hi");
+    expect(answerOf(result)).toBe('"hi"');
     expect(textOf(result)).not.toContain("(problem bashism");
   }, 30_000);
 

@@ -296,9 +296,6 @@ export default function nuBashExtension(pi: ExtensionAPI) {
       }
       const rawArgs = args as Record<string, unknown>;
       const tags: Array<string> = [];
-      if (typeof rawArgs.timeout === "number") {
-        tags.push(theme.fg("muted", `limit ${rawArgs.timeout}s`));
-      }
       const keepName =
         String(rawArgs.mode ?? "run") === "keep"
           ? String(rawArgs.keepName ?? "").trim()
@@ -323,6 +320,7 @@ export default function nuBashExtension(pi: ExtensionAPI) {
             timeout?: number;
             timedOut?: boolean;
             cancelled?: boolean;
+            body?: Array<string>;
           }
         | undefined;
       if (details?.about) {
@@ -332,7 +330,7 @@ export default function nuBashExtension(pi: ExtensionAPI) {
         entry.brief = details.brief;
       }
       const lines = textOf(result).split("\n");
-      entry.body = trimEmpty(details ? lines.slice(1) : lines);
+      entry.body = trimEmpty(details?.body ?? lines);
       entry.expanded = options.expanded;
       entry.hint = context.keyHint("app.tools.expand", "to expand");
       entry.isPartial = options.isPartial;
@@ -516,7 +514,7 @@ export default function nuBashExtension(pi: ExtensionAPI) {
               output: raw,
               exitCode: code,
             });
-            const text = shaped.body.join("\n");
+            const text = shaped.display.join("\n");
 
             if (text !== "") {
               options.onData(Buffer.from(`${text}\n`));

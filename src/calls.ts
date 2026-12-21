@@ -2,8 +2,16 @@ import { mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { formatSize } from "@earendil-works/pi-coding-agent";
 
-import { formatProblem, nearLine, type Problem } from "./answer";
+import {
+  displayAnswer,
+  formatProblem,
+  keepBothEnds,
+  maxInjected,
+  nuonAnswer,
+  type Problem,
+} from "./answer";
 import { repairFor } from "./habits";
 import {
   type About,
@@ -142,22 +150,22 @@ export function headOf(text: string) {
   return rest.length > 0 ? `${cut} …` : cut;
 }
 
-/** The answer: the call named first, then what it answered. */
+/** The answer: the call's nuon lines; display text lives in details. */
 function reply(options: {
   id: number;
   mode: ToolMode;
   text: string;
   body: Array<string>;
+  /** What the card shows, when that is not the model's own text. */
+  display?: Array<string>;
   isError: boolean;
   details?: Record<string, unknown>;
 }): ToolReply {
-  const head = `nu:${options.id}  ${options.mode}  ${headOf(options.text)}`;
-
   return {
     content: [
       {
         type: "text",
-        text: [head, ...options.body.filter(Boolean)].join("\n"),
+        text: options.body.filter(Boolean).join("\n"),
       },
     ],
     details: {
@@ -165,6 +173,7 @@ function reply(options: {
       mode: options.mode,
       command: options.text,
       backend: "nu",
+      body: options.display ?? options.body,
       ...options.details,
     },
     isError: options.isError,
@@ -376,7 +385,7 @@ export async function describeCall(
     ]),
   };
 
-  return answer([formatProblem(problem), nearLine(problem)]);
+  return answer([formatProblem(problem)]);
 }
 
 /** The answer lines and problems for one finished run, shared by tool and ! lines. */
@@ -394,11 +403,9 @@ export async function shapeRun(options: {
 }) {
   const { command, cwd, config, cards, id, output, exitCode } = options;
   const cancelled = options.cancelled === true;
-  const kept = await cards.truncate(output, { name: String(id) });
   // nu refused the line: the answer says what nu refused, with its own
   // fields, while the card above still holds the raw output.
   const diagnostic = cancelled || exitCode === 0 ? null : diagnosticOf(output);
-  const body: Array<string> = [];
   // A warning that names a replacement teaches in motion: the call ran, and
   // nu said what to write next time. The problem replaces the warning's own
   // line, so one fact is not said twice.
@@ -408,32 +415,66 @@ export async function shapeRun(options: {
       : diagnosticsOf(output)
           .filter((notice) => notice.wanted !== null)
           .slice(0, 2);
-  const answer = notices.length === 0 ? kept.output : keepValues(kept.output);
   // One refused statement must not hide the others: the error block is
   // restated as the problem below, and the rest of the answer still shows.
-  const shown = diagnostic ? outputWithoutErrors(answer) : answer;
+  const cleaned = diagnostic ? outputWithoutErrors(output) : output;
+  const keptValues = notices.length === 0 ? cleaned : keepValues(cleaned);
+  const display = displayAnswer(keptValues).trim();
+  const answer = nuonAnswer(keptValues);
+  const card = await cards.saveCard(String(id), display);
+  const cut = keepBothEnds(answer, { ...maxInjected(), id: String(id) });
+  const kept = {
+    output: cut.content,
+    truncated: cut.truncated,
+    path: card,
+    problem: cut.truncated
+      ? ({
+          kind: "truncated",
+          path: card ?? `${CARD_FOLDER}/${id}.txt`,
+          lines: `${cut.outputLines}/${cut.totalLines}`,
+          bytes: `${formatSize(cut.outputBytes)}/${formatSize(cut.totalBytes)}`,
+        } satisfies Problem)
+      : null,
+  };
+  const body: Array<string> = [];
+  const shown: Array<string> = [];
+  const note = (text: string) => {
+    if (text !== "") {
+      body.push(text);
+      shown.push(text);
+    }
+  };
 
-  if (shown) {
-    body.push(shown);
+  if (kept.output !== "") {
+    body.push(kept.output);
+  }
+  const shownCut = keepBothEnds(display, { ...maxInjected(), id: String(id) });
+  if (shownCut.content !== "") {
+    shown.unshift(shownCut.content);
   }
 
   // Bytes come back as text with a marker, and the marker alone leaves the
   // model holding a hexdump; `lines` is the read that gives it rows again.
   if (/bytes of hex, read as text|bytes were not text/.test(answer)) {
-    body.push("`lines` reads those bytes as rows.");
+    note(
+      formatProblem({
+        kind: "hint",
+        message: "`lines` reads those bytes as rows.",
+      }),
+    );
   }
 
   for (const notice of notices) {
-    body.push(formatProblem(await nuProblem(notice, cwd, config)));
+    note(formatProblem(await nuProblem(notice, cwd, config)));
   }
 
   // A refusal no longer hides the answer, so the cut still names its card.
   if (kept.problem) {
-    body.push(formatProblem(kept.problem));
+    note(formatProblem(kept.problem));
   }
 
   if (cancelled) {
-    body.push(
+    note(
       formatProblem(
         options.timedOut
           ? { kind: "timeout", seconds: options.timeout ?? 0 }
@@ -441,7 +482,7 @@ export async function shapeRun(options: {
       ),
     );
   } else if (diagnostic) {
-    body.push(formatProblem(await nuProblem(diagnostic, cwd, config)));
+    note(formatProblem(await nuProblem(diagnostic, cwd, config)));
   } else if (exitCode !== 0) {
     const noMatch = isNoMatchExit(command, exitCode, output);
 
@@ -449,20 +490,16 @@ export async function shapeRun(options: {
       const unbound = unboundIn(output, await scopeOf(cwd, config));
 
       if (unbound) {
-        body.push(formatProblem(unbound));
-
-        const near = nearLine(unbound);
-        if (near) {
-          body.push(near);
-        }
+        note(formatProblem(unbound));
       } else {
-        body.push(formatProblem(exitProblem(exitCode)));
+        note(formatProblem(exitProblem(exitCode)));
       }
     }
   }
 
   return {
     body,
+    display: shown,
     kept,
     diagnostic,
     notices,
@@ -622,9 +659,19 @@ export async function runCall(options: {
     timeout: options.timeout,
   });
   const { body, kept, noMatch } = shaped;
+  const display = [...shaped.display];
 
   if (expanded) {
-    body.unshift(`jet  ${command}`);
+    const jetLine = `(jet ${expanded.jet.name} (line ${JSON.stringify(command)}))`;
+    body.unshift(jetLine);
+    display.unshift(jetLine);
+  }
+
+  // A fixed bash habit stays visible in the answer the model reads.
+  if (autoFixed && repair) {
+    const fixedLine = `(hint ${JSON.stringify(repair.hints.join(" "))} (line ${JSON.stringify(repair.line)}))`;
+    body.unshift(fixedLine);
+    display.unshift(fixedLine);
   }
 
   record(journal, {
@@ -638,7 +685,7 @@ export async function runCall(options: {
     state: "ran",
     exit: result.exitCode,
     digest: digestOf(result.output),
-    // `cards.truncate` wrote `<dir>/cards/<id>.txt` above, so this row can
+    // `cards.saveCard` wrote `<dir>/cards/<id>.txt` above, so this row can
     // link it.
     out: kept.path ? { session, row: id } : null,
     jet: expanded?.jet.name,
@@ -653,6 +700,7 @@ export async function runCall(options: {
     mode,
     text: shownText,
     body,
+    display,
     isError: (result.exitCode !== 0 && !noMatch) || result.cancelled,
     details: {
       cwd,

@@ -32,12 +32,12 @@ function cacheKey(...parts: readonly string[]) {
 }
 
 /** The names in scope where a call runs: commands, aliases, variables. */
-export const SCOPE_SCRIPT = `[(scope commands | each {|c| {name: $c.name, kind: "command", description: $c.description, type: $c.type}})
+export const SCOPE_SCRIPT = `print ([(scope commands | each {|c| {name: $c.name, kind: "command", description: $c.description, type: $c.type}})
  (scope aliases | each {|a| {name: $a.name, kind: "alias"}})
  (scope variables | each {|v| {name: $v.name, kind: "variable"}})]
 | flatten
 | sort-by name
-| to json --raw`;
+| to json --raw)`;
 
 /**
  * The asked-for names that `PATH` holds a program for. `scope commands` lists
@@ -45,7 +45,7 @@ export const SCOPE_SCRIPT = `[(scope commands | each {|c| {name: $c.name, kind: 
  * word that answers. One spawn answers every name, because the scan of `PATH`
  * is the work and not the name.
  */
-export const EXTERNALS_SCRIPT = `$env.PI_NU_HEADS
+export const EXTERNALS_SCRIPT = `print ($env.PI_NU_HEADS
 | split row "\\n"
 | uniq
 | where {|name| $name != "" }
@@ -54,7 +54,7 @@ export const EXTERNALS_SCRIPT = `$env.PI_NU_HEADS
     {name: $name, kind: (if ($kinds | any {|kind| $kind == "external" }) { "external" } else { "none" })}
   }
 | where {|entry| $entry.kind == "external"}
-| to json --raw`;
+| to json --raw)`;
 
 /**
  * One name, asked of every shape that can hold it: a command with its
@@ -73,18 +73,18 @@ let command = (scope commands | where name == $n | first 1 | each {|c|
 })
 let alias = (scope aliases | where name == $n | first 3 | select name usage)
 let variable = (scope variables | where name == $n | first 3 | select name type)
-{command: $command alias: $alias variable: $variable external: (which $n | first 1)} | to json --raw`;
+print ({command: $command alias: $alias variable: $variable external: (which $n | first 1)} | to json --raw)`;
 
 /**
  * A word, asked of the same scope: the names whose own description mentions it.
  * A reader who does not know the name of a thing can still find it.
  */
 export const SEARCH_SCRIPT = `let w = $env.PI_NU_WORD
-{command: (scope commands
+print ({command: (scope commands
    | where {|c| ($c.name | str contains --ignore-case $w) or (($c.description | default "") | str contains --ignore-case $w) }
    | select name category description
    | first 8)
- external: (which $w | first 1)} | to json --raw`;
+ external: (which $w | first 1)} | to json --raw)`;
 
 function runNu(script: string, config: string, cwd: string, env = {}) {
   return new Promise<{ output: string; exitCode: number }>((resolve) => {

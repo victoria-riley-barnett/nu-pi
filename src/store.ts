@@ -461,7 +461,7 @@ export class Cards {
     problem: Problem | null;
     path: string | null;
   }> {
-    const card = await this.save(options.name, output);
+    const card = await this.saveCard(options.name, output);
     const cut = keepBothEnds(output, {
       ...maxInjected(),
       id: options.name,
@@ -495,7 +495,7 @@ export class Cards {
    * One answer, kept whole as a card beside the session. A card is the handle:
    * the call names its id, and `recall <id>` gives the bytes back on request.
    */
-  private async save(name: string, text: string) {
+  async saveCard(name: string, text: string) {
     const folder = join(this.dir, CARD_FOLDER);
     const path = join(folder, `${name}.txt`);
 

@@ -15,6 +15,7 @@ import type {
   BashOperations,
 } from "@earendil-works/pi-coding-agent";
 
+import { stripMarks } from "./answer";
 import { wrapStatements } from "./line";
 
 const NUSHELL_COMMAND = "nu";
@@ -275,11 +276,12 @@ export class NuProcess {
           return;
         }
 
-        const output = [stdoutChunks, stderrChunks]
-          .map((chunks) => Buffer.concat(chunks).toString("utf-8"))
-          .filter(Boolean)
-          .join("\n")
-          .trim();
+        const output = stripMarks(
+          [stdoutChunks, stderrChunks]
+            .map((chunks) => Buffer.concat(chunks).toString("utf-8"))
+            .filter(Boolean)
+            .join("\n"),
+        ).trim();
 
         onUpdate({
           content: output ? [{ type: "text", text: output }] : [],
