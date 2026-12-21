@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   publish:
-    runs-on: ubuntu-latest
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
 
@@ -38,10 +38,17 @@ jobs:
 
       - name: Install Nushell 0.117.0
         run: |
-          curl -sSL -o /tmp/nu.tar.gz https://github.com/nushell/nushell/releases/download/0.117.0/nu-0.117.0-x86_64-unknown-linux-gnu.tar.gz
+          case "$(uname -m)" in
+            arm64) target=aarch64-apple-darwin ;;
+            *) target=x86_64-apple-darwin ;;
+          esac
+          curl -sSL -o /tmp/nu.tar.gz "https://github.com/nushell/nushell/releases/download/0.117.0/nu-0.117.0-${target}.tar.gz"
           tar -xzf /tmp/nu.tar.gz -C /tmp
-          sudo install -m 755 /tmp/nu-0.117.0-x86_64-unknown-linux-gnu/nu /usr/local/bin/nu
+          sudo install -m 755 "/tmp/nu-0.117.0-${target}/nu" /usr/local/bin/nu
           nu --version
+
+      - name: Install ripgrep
+        run: brew install ripgrep
 
       - run: pnpm install --frozen-lockfile
       - run: pnpm test
